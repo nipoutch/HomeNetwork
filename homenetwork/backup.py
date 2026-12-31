@@ -378,7 +378,9 @@ class Import:
                 os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
                 with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
                     f.write(data)
-        for name in KEEP:
+        # Un export d'avant la 2.8.0 ne dit rien de la langue : on garde celle choisie ici.
+        kept = KEEP if os.path.exists(os.path.join(state, "interface.json")) else (*KEEP, "interface.json")
+        for name in kept:
             path = os.path.join(aside, name)
             if os.path.isdir(path):
                 shutil.copytree(path, os.path.join(state, name), dirs_exist_ok=True)

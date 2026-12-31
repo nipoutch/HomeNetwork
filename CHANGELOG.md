@@ -2,6 +2,12 @@
 
 **English** | [Français](CHANGELOG.fr.md)
 
+## 2.8.1
+- Full guide for updating and uninstalling, in `INSTALLATION.md`: remove HomeNetwork and keep dnsmasq, put the original configuration back, erase everything.
+- Fixed: a server updated from version 2.7.0 or earlier could switch to English. It now always keeps French, until another language is chosen.
+- Fixed: a new server where no language was chosen could switch to French after a restart.
+- Importing an export from an earlier version keeps the language chosen on the new machine.
+
 ## 2.8.0
 First public version, under the GPL version 3 licence.
 

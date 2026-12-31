@@ -1,6 +1,15 @@
-# Installing HomeNetwork from scratch
+# Installing, updating and removing HomeNetwork
 
 **English** | [Français](INSTALLATION.fr.md)
+
+| I want to | Go to |
+|---|---|
+| install from an empty machine | [Prepare the machine](#1-prepare-the-machine), then follow the steps |
+| update an installed HomeNetwork | [Updating](#updating) |
+| save, or move to another machine | [Backup](#5-backup), [Starting from an export](#starting-from-an-export) |
+| change the server's address | [Changing the address later](#changing-the-address-later) |
+| solve a problem | [Troubleshooting](#troubleshooting) |
+| remove it | [Uninstalling](#uninstalling) |
 
 From an empty machine to a running network, in about half an hour. Everything is done as root on a Debian 12 or 13 (13 is recommended). Ubuntu works too, with
 [one more step](#port-53-in-use-on-ubuntu).
@@ -105,13 +114,23 @@ To go back: turn the router's DHCP on again, then stop dnsmasq with `systemctl d
 
 What remains is static leases (click an address, **Network** page) and names (**DNS** page), described in the [README](README.md).
 
-## 5. Updates and backup
+## 5. Backup
 
-**Updates.** HomeNetwork looks for a new version every day and installs it when you ask, on the **Service** page. Debian is updated as usual:
-`apt update && apt upgrade`.
-
-**Backup.** **Service** page, “Export the configuration”. The file contains everything, encrypted with your passphrase. Keep it somewhere else than on this machine, and
+**Service** page, “Export the configuration”. The file contains everything, encrypted with your passphrase. Keep it somewhere else than on this machine, and
 make a new one after each important change. Without the passphrase, it is useless. “Import a configuration”, in the same place, restores it.
+
+## Updating
+
+**From the interface.** **Service** page, “HomeNetwork update”: a new version is looked for once a day, and “Check for updates” looks at once. Installing takes about ten seconds.
+dnsmasq keeps running, and accounts, settings and history are kept. If the new version does not start, the old one is put back by itself. Afterwards, “Go back to…” returns
+to the previous version.
+
+**From the console**, as root, if the interface no longer opens or cannot reach GitHub. It is the installation command: run again, it updates.
+
+    curl -fsSL https://raw.githubusercontent.com/nipoutch/HomeNetwork/main/installer.sh | bash
+
+**The system and dnsmasq.** Debian is updated as usual, with `apt update && apt upgrade`. dnsmasq can also be updated from the **Service** page, which first tries your
+configuration with the new version.
 
 ## Changing the address later
 
@@ -174,3 +193,71 @@ The export does not contain the machine's Linux accounts, its SSH keys, its cron
     ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
     systemctl restart systemd-resolved
     systemctl restart dnsmasq
+
+## Uninstalling
+
+Everything is done as root. Each step can be done without the following ones.
+
+**First, think of the house.** If dnsmasq hands out the addresses, turn the router's DHCP server back on before stopping dnsmasq. Otherwise devices lose their address, then
+the Internet. Turn a phone's Wi-Fi off and on again: it should get its address from the router. If the router announces this server as DNS, change that too.
+
+**To be able to come back**, make an export first (**Service** page) and keep it elsewhere.
+
+**Is the container only for HomeNetwork?** Once the router has taken over, stop the container and delete it in Proxmox: nothing else to do here, except
+[what remains elsewhere](#what-remains-elsewhere).
+
+### Remove HomeNetwork, keep dnsmasq
+
+    systemctl disable --now homenetwork
+    rm -rf /opt/homenetwork /etc/homenetwork
+    rm -f /etc/systemd/system/homenetwork.service /usr/local/sbin/homenetwork
+    systemctl daemon-reload
+
+dnsmasq goes on with the same configuration, the same names and the same leases. The data stays in `/var/lib/homenetwork`: installing HomeNetwork again finds the accounts
+and history there.
+
+### Put dnsmasq's original configuration back
+
+Optional. It returns to the configuration that was there before HomeNetwork was installed, and drops everything set since then: ranges, static leases, names. The current one is first
+copied to `/root`.
+
+    cp -a /etc/dnsmasq.conf /etc/dnsmasq.d /root/
+    rm -f /etc/dnsmasq.d/90-interface.conf
+    tar -C / -xzf /var/lib/homenetwork/configuration-origine.tar.gz etc/dnsmasq.conf etc/dnsmasq.d
+    dnsmasq --test && systemctl restart dnsmasq
+
+On a dnsmasq that was installed along with HomeNetwork, this is Debian's configuration: it answers DNS and hands out no address.
+
+### Erase HomeNetwork's data
+
+Permanent: accounts, history, SSH passwords and private keys, link with Nginx Proxy Manager, and the copy of the original configuration.
+
+    rm -rf /var/lib/homenetwork /var/lib/homenetwork.avant-*
+
+### Remove dnsmasq as well
+
+Only if nothing else uses these packages on this machine. This also deletes its configuration.
+
+    systemctl disable --now dnsmasq
+    apt purge -y dnsmasq dnsmasq-base python3-flask python3-waitress
+    apt autoremove -y
+    rm -rf /etc/dnsmasq.d
+
+Then look at `/etc/resolv.conf`: it must name a DNS server that still exists, for example the router, and not this machine.
+
+### Give port 53 back on Ubuntu
+
+Only if you had freed it for dnsmasq:
+
+    rm /etc/systemd/resolved.conf.d/homenetwork.conf
+    ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+    systemctl restart systemd-resolved
+
+### What remains elsewhere
+
+| Where | What to remove |
+|---|---|
+| Machines where HomeNetwork installed an SSH key | `/etc/sudoers.d/zz-ssh-ACCOUNT` (root rights), `/etc/ssh/sshd_config.d/10-ACCOUNT.conf` if it exists, the line of its key in `~/.ssh/authorized_keys` (it ends with `homenetwork` if HomeNetwork created the key), and the account itself if it was created for this |
+| Nginx Proxy Manager | the user created for HomeNetwork, and the host that led to it. The other hosts keep working. |
+| Devices and servers set by hand | this server's address, wherever it is entered as DNS |
+| n8n or another alert tool | the webhook |

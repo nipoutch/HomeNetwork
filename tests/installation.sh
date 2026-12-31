@@ -211,3 +211,26 @@ lease | tee "$work/bail" | tail -n 1
 grep -q "obtained from 192.168.77.3" "$work/bail" || fail "pas de bail depuis la nouvelle adresse"
 docker exec $new grep -q "option:dns-server,192.168.77.3" /etc/dnsmasq.d/90-interface.conf || fail "les appareils recevraient l'ancien DNS"
 resolves 192.168.77.3
+
+step "Désinstallation, avec les commandes du guide"
+guide() {  # titre : lance les commandes de cette partie d'INSTALLATION.md
+  local lines; lines=$(awk -v title="### $1" '$0 == title {on = 1; next} /^##/ {on = 0} on && /^    / {print substr($0, 5)}' INSTALLATION.md)
+  [ -n "$lines" ] || fail "partie « $1 » introuvable dans le guide"
+  docker exec $new bash -ec "$lines" || fail "guide : $1"
+}
+guide "Remove HomeNetwork, keep dnsmasq"
+docker exec $new bash -c '[ -n "$(ls -d /opt/homenetwork /etc/homenetwork /etc/systemd/system/homenetwork.service /usr/local/sbin/homenetwork 2>/dev/null)" ]' && fail "il reste des fichiers"
+curl -s -m 3 -o /dev/null http://192.168.77.3:8053/ && fail "l'interface répond encore"
+lease | tee "$work/bail" | tail -n 1
+grep -q "obtained from 192.168.77.3" "$work/bail" || fail "dnsmasq ne sert plus après le retrait de l'interface"
+docker exec $new bash /root/depot/install.sh < /dev/null | tail -n 1         # réinstaller retrouve les comptes, sans rien demander
+login 192.168.77.3; resolves 192.168.77.3
+guide "Remove HomeNetwork, keep dnsmasq"
+guide "Put dnsmasq's original configuration back"
+active $new dnsmasq || fail "dnsmasq ne tourne pas avec sa configuration d'origine"
+docker exec $new grep -rqE "^(dhcp-range|domain|host-record)=" /etc/dnsmasq.conf /etc/dnsmasq.d && fail "il reste des réglages de HomeNetwork"
+docker exec $new grep -rq "dhcp-range=192.168.77" /root/dnsmasq.d /root/dnsmasq.conf || fail "la configuration retirée n'a pas été copiée"
+guide "Erase HomeNetwork's data"
+guide "Remove dnsmasq as well"
+docker exec $new bash -c '[ -n "$(ls -d /var/lib/homenetwork* /etc/dnsmasq.d 2>/dev/null; command -v dnsmasq)" ]' && fail "il reste quelque chose"
+echo "Tout est retiré."

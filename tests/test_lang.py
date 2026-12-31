@@ -82,10 +82,19 @@ def test_a_new_server_starts_in_english(make):
     assert enter(app).get("/api/state").json["look"] == {"lang": "en", "color": "orange"}
 
 
-def test_a_server_already_in_use_stays_in_french(make):
-    app = make(presence="{}")
+@pytest.mark.parametrize("files", [{"running": '{"version": "2.7.0", "time": 1}'}, {"presence": "{}"}])
+def test_a_server_already_in_use_stays_in_french(make, tmp_path, files):
+    app = make(**files)
+    (tmp_path / "state" / "running.json").write_text('{"version": "2.8.1"}')                      # mis à jour, puis relancé
+    assert make().look.lang == "fr"
     assert b'<html lang="fr"' in app.test_client().get("/").data
     assert app.test_client().get("/api/me").json["error"] == "Connectez-vous."
+
+
+def test_a_new_server_does_not_change_language_by_itself(make):
+    """Rien n'a été choisi, mais une page a servi à changer l'intervalle : ce n'est pas un ancien serveur."""
+    assert enter(make()).post("/api/presence/interval", json={"interval": 300}).status_code == 200
+    assert enter(make()).get("/api/state").json["look"]["lang"] == "en"
 
 
 @pytest.mark.parametrize("saved", ["", "[]", "{", '{"lang": "xx", "color": 3}', '{"lang": "../../etc/passwd"}'])

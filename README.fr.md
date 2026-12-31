@@ -14,7 +14,7 @@ Sur une Debian ou une Ubuntu, même vide, en root :
     curl -fsSL https://raw.githubusercontent.com/nipoutch/HomeNetwork/main/installer.sh | bash
 
 Le script installe git, récupère les sources, puis installe dnsmasq, l'interface et leurs paquets. Un dnsmasq déjà en place est gardé, avec sa configuration.
-**Guide complet : [INSTALLATION.fr.md](INSTALLATION.fr.md)** (conteneur Proxmox, premiers réglages, passage de la maison sur dnsmasq, export, dépannage).
+**Guide complet : [INSTALLATION.fr.md](INSTALLATION.fr.md)** (conteneur Proxmox, premiers réglages, passage de la maison sur dnsmasq, mises à jour, export, dépannage, désinstallation).
 `install.sh` peut aussi se lancer seul, depuis une copie du dépôt.
 
 Puis ouvrir `http://ADRESSE-IP:8053` et se connecter avec le compte `admin`, dont le mot de passe est demandé
@@ -31,7 +31,7 @@ Puis ouvrir `http://ADRESSE-IP:8053` et se connecter avec le compte `admin`, don
 ## Mettre à jour
 
 Depuis l'interface : page « Service », « Mise à jour de HomeNetwork ». Une nouvelle version est cherchée une fois par jour et ne s'installe que si vous le
-demandez. Si elle ne démarre pas, l'ancienne est remise automatiquement. À la main : relancer `installer.sh`.
+demandez. Si elle ne démarre pas, l'ancienne est remise automatiquement. À la main : relancer la commande d'installation. Détails : [Mettre à jour](INSTALLATION.fr.md#mettre-à-jour).
 
 **dnsmasq lui-même** : page « Service », « Version de dnsmasq ». Une fois par jour, HomeNetwork lance `apt-get update` et regarde si les dépôts du système ont un
 paquet plus récent. Si oui, il le télécharge à part et lui fait lire la configuration en service. « Mettre à jour dnsmasq » télécharge tout, refait cet essai,
@@ -305,11 +305,8 @@ fausses, sauf demande contraire. Vos commentaires, eux, y figurent tels quels.
 
 ## Désinstaller
 
-    systemctl disable --now homenetwork
-    rm -r /opt/homenetwork /etc/homenetwork /etc/systemd/system/homenetwork.service /usr/local/sbin/homenetwork
-
-La configuration de dnsmasq reste en place. Celle d'avant l'installation est dans
-`/var/lib/homenetwork/configuration-origine.tar.gz`.
+HomeNetwork se retire seul : dnsmasq continue alors avec la même configuration. Pas à pas, avec le retour à la configuration d'origine et ce qu'il faut vérifier avant :
+[Désinstaller](INSTALLATION.fr.md#désinstaller).
 
 ## Code
 

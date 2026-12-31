@@ -1,6 +1,15 @@
-# Installer HomeNetwork depuis zéro
+# Installer, mettre à jour et désinstaller HomeNetwork
 
 [English](INSTALLATION.md) | **Français**
+
+| Je veux | Voir |
+|---|---|
+| installer sur une machine vide | [Préparer la machine](#1-préparer-la-machine), puis suivre les étapes |
+| mettre à jour un HomeNetwork installé | [Mettre à jour](#mettre-à-jour) |
+| sauvegarder, ou changer de machine | [Sauvegarde](#5-sauvegarde), [Repartir d'un export](#repartir-dun-export) |
+| changer l'adresse du serveur | [Changer l'adresse plus tard](#changer-ladresse-plus-tard) |
+| régler un problème | [Dépannage](#dépannage) |
+| le retirer | [Désinstaller](#désinstaller) |
 
 De la machine vide au réseau qui tourne. Comptez une demi-heure. Tout se fait en root sur une Debian 12 ou 13 (la 13 est conseillée) ; Ubuntu
 convient aussi, avec [une étape de plus](#dépannage).
@@ -105,14 +114,24 @@ Pour revenir en arrière : réactivez le DHCP de la box, puis arrêtez dnsmasq a
 
 Restent les baux fixes (clic sur une adresse, page **Réseau**) et les noms (page **DNS**), décrits dans le [README](README.fr.md).
 
-## 5. Mises à jour et sauvegarde
+## 5. Sauvegarde
 
-**Mises à jour.** HomeNetwork cherche une nouvelle version chaque jour et l'installe quand vous le demandez, page
-**Service**. Debian, elle, se met à jour comme d'habitude : `apt update && apt upgrade`.
-
-**Sauvegarde.** Page **Service**, « Exporter la configuration ». Le fichier contient tout, chiffré par votre phrase de passe. Gardez-le ailleurs que sur
+Page **Service**, « Exporter la configuration ». Le fichier contient tout, chiffré par votre phrase de passe. Gardez-le ailleurs que sur
 cette machine, et refaites-en un après chaque changement important. Sans la phrase de passe, il est inutilisable. « Importer une configuration », au même
 endroit, le remet en place.
+
+## Mettre à jour
+
+**Depuis l'interface.** Page **Service**, « Mise à jour de HomeNetwork » : une nouvelle version est cherchée une fois par jour, et « Rechercher une mise à jour » le fait tout
+de suite. L'installation prend une dizaine de secondes. dnsmasq continue de tourner ; comptes, réglages et historique sont gardés. Si la nouvelle version ne démarre pas,
+l'ancienne est remise toute seule. Ensuite, « Revenir à la… » permet de reprendre la version d'avant.
+
+**Depuis la console**, en root, si l'interface ne s'ouvre plus ou ne joint pas GitHub. C'est la commande d'installation : relancée, elle met à jour.
+
+    curl -fsSL https://raw.githubusercontent.com/nipoutch/HomeNetwork/main/installer.sh | bash
+
+**Le système et dnsmasq.** Debian se met à jour comme d'habitude, avec `apt update && apt upgrade`. dnsmasq se met aussi à jour depuis la page **Service**, qui essaie
+d'abord votre configuration avec la nouvelle version.
 
 ## Changer l'adresse plus tard
 
@@ -177,3 +196,71 @@ la sauvegarde du nouveau conteneur.
     ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
     systemctl restart systemd-resolved
     systemctl restart dnsmasq
+
+## Désinstaller
+
+Tout se fait en root. Chaque étape peut se faire sans les suivantes.
+
+**D'abord, pensez à la maison.** Si dnsmasq distribue les adresses, réactivez le serveur DHCP de la box avant d'arrêter dnsmasq. Sinon, les appareils perdent leur adresse, puis
+Internet. Coupez et rallumez le Wi-Fi d'un téléphone : il doit recevoir son adresse de la box. Si la box annonce ce serveur comme DNS, changez-le aussi.
+
+**Pour pouvoir revenir**, faites d'abord un export (page **Service**) et gardez-le ailleurs.
+
+**Le conteneur ne sert qu'à HomeNetwork ?** Une fois la box remise en charge, arrêtez le conteneur et supprimez-le dans Proxmox : il n'y a rien d'autre à faire ici, à part
+[ce qui reste ailleurs](#ce-qui-reste-ailleurs).
+
+### Retirer HomeNetwork, garder dnsmasq
+
+    systemctl disable --now homenetwork
+    rm -rf /opt/homenetwork /etc/homenetwork
+    rm -f /etc/systemd/system/homenetwork.service /usr/local/sbin/homenetwork
+    systemctl daemon-reload
+
+dnsmasq continue avec la même configuration, les mêmes noms et les mêmes baux. Les données restent dans `/var/lib/homenetwork` : réinstaller HomeNetwork y retrouve les comptes
+et l'historique.
+
+### Remettre la configuration d'origine de dnsmasq
+
+Facultatif. C'est celle d'avant l'installation de HomeNetwork : tout ce qui a été réglé depuis disparaît, plages, baux fixes et noms compris. L'actuelle est d'abord copiée
+dans `/root`.
+
+    cp -a /etc/dnsmasq.conf /etc/dnsmasq.d /root/
+    rm -f /etc/dnsmasq.d/90-interface.conf
+    tar -C / -xzf /var/lib/homenetwork/configuration-origine.tar.gz etc/dnsmasq.conf etc/dnsmasq.d
+    dnsmasq --test && systemctl restart dnsmasq
+
+Si dnsmasq a été installé en même temps que HomeNetwork, c'est la configuration de Debian : il répond au DNS et ne distribue aucune adresse.
+
+### Effacer les données de HomeNetwork
+
+Définitif : comptes, historique, mots de passe et clés privées SSH, lien avec Nginx Proxy Manager, et la copie de la configuration d'origine.
+
+    rm -rf /var/lib/homenetwork /var/lib/homenetwork.avant-*
+
+### Retirer aussi dnsmasq
+
+Seulement si rien d'autre n'utilise ces paquets sur cette machine. Sa configuration est supprimée aussi.
+
+    systemctl disable --now dnsmasq
+    apt purge -y dnsmasq dnsmasq-base python3-flask python3-waitress
+    apt autoremove -y
+    rm -rf /etc/dnsmasq.d
+
+Regardez ensuite `/etc/resolv.conf` : il doit citer un serveur DNS qui existe encore, par exemple la box, et pas cette machine.
+
+### Rendre le port 53 sur Ubuntu
+
+Seulement si vous l'aviez libéré pour dnsmasq :
+
+    rm /etc/systemd/resolved.conf.d/homenetwork.conf
+    ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+    systemctl restart systemd-resolved
+
+### Ce qui reste ailleurs
+
+| Où | Quoi retirer |
+|---|---|
+| Machines où HomeNetwork a installé une clé SSH | `/etc/sudoers.d/zz-ssh-COMPTE` (droits root), `/etc/ssh/sshd_config.d/10-COMPTE.conf` s'il existe, la ligne de sa clé dans `~/.ssh/authorized_keys` (elle finit par `homenetwork` si HomeNetwork a créé la clé), et le compte lui-même s'il a été créé pour cela |
+| Nginx Proxy Manager | l'utilisateur créé pour HomeNetwork, et l'hôte qui y menait. Les autres hôtes continuent de marcher. |
+| Appareils et serveurs réglés à la main | l'adresse de ce serveur, partout où elle est donnée comme DNS |
+| n8n ou un autre outil d'alerte | le webhook |

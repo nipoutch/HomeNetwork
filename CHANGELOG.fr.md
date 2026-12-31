@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md) | **Français**
 
+## 2.8.1
+- Guide complet pour mettre à jour et désinstaller, dans `INSTALLATION.fr.md` : retirer HomeNetwork en gardant dnsmasq, remettre la configuration d'origine, tout effacer.
+- Corrigé : un serveur mis à jour depuis la 2.7.0 ou une version plus ancienne pouvait passer en anglais. Il garde maintenant toujours le français, jusqu'à ce qu'on choisisse une autre langue.
+- Corrigé : un serveur neuf où aucune langue n'avait été choisie pouvait passer en français après un redémarrage.
+- Importer un export d'une version plus ancienne garde la langue choisie sur la nouvelle machine.
+
 ## 2.8.0
 Première version publique, sous licence GPL version 3.
 

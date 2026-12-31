@@ -129,6 +129,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
     app.store = store
     server_address = app.address = Address(store)
     style = app.look = Look(s["state_dir"])
+    style.settle()
     users = app.users = Users(os.path.join(s["state_dir"], "users.json"), legacy)
     presence = app.presence = Presence(store)
     ports = app.ports = Ports(s["state_dir"])

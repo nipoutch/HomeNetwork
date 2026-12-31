@@ -182,8 +182,7 @@ def test_reset_from_the_server(app, clock):  # noqa: F811
     code, said = command(app, "otp-reset", "personne")
     assert code == 1 and "admin, invite" in said and json.load(open(app.users.path)) == before
     code, said = command(app, "otp-reset", "invite")
-    assert code == 0 and "is not on" in said                                                         # un serveur neuf parle anglais
-    app.look.save({"lang": "fr"})
+    assert code == 0 and "n'est pas active" in said                                                  # la commande parle la langue du serveur
     code, said = command(app, "passwd", say="un-autre-bon-mot\n")                                     # changer le mot de passe ne retire pas le code
     assert code == 0 and "otp-reset admin" in said and app.users.get("admin")["otp"]
     code, said = command(app, "otp-reset")                                                           # « admin » par défaut

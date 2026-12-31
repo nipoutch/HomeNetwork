@@ -14,7 +14,7 @@ On a Debian or an Ubuntu, even an empty one, as root:
     curl -fsSL https://raw.githubusercontent.com/nipoutch/HomeNetwork/main/installer.sh | bash
 
 The script installs git, fetches the sources, then installs dnsmasq, the interface and their packages. A dnsmasq already in place is kept, with its configuration.
-**Full guide: [INSTALLATION.md](INSTALLATION.md)** (Proxmox container, first settings, moving the house to dnsmasq, export, troubleshooting).
+**Full guide: [INSTALLATION.md](INSTALLATION.md)** (Proxmox container, first settings, moving the house to dnsmasq, updates, export, troubleshooting, uninstalling).
 `install.sh` can also be run on its own, from a copy of the repository.
 
 Then open `http://IP-ADDRESS:8053` and sign in with the `admin` account, whose password is asked for during the installation. A guided setup opens: it first asks for your
@@ -31,7 +31,7 @@ language, then offers a simple or an advanced mode; every step can be skipped. T
 ## Update
 
 From the interface: “Service” page, “HomeNetwork update”. A new version is looked for once a day and is only installed if you ask. If it does not start, the old one is
-restored automatically. By hand: run `installer.sh` again.
+restored automatically. By hand: run the installation command again. Details: [Updating](INSTALLATION.md#updating).
 
 **dnsmasq itself**: “Service” page, “dnsmasq version”. Once a day, HomeNetwork runs `apt-get update` and checks whether the system's repositories have a newer package. If
 so, it downloads it apart and has it read the configuration in use. “Update dnsmasq” downloads everything, runs that trial again, then installs: DNS and DHCP stop for a
@@ -283,10 +283,8 @@ ones, unless you ask otherwise. Your comments, on the other hand, are there as t
 
 ## Uninstall
 
-    systemctl disable --now homenetwork
-    rm -r /opt/homenetwork /etc/homenetwork /etc/systemd/system/homenetwork.service /usr/local/sbin/homenetwork
-
-dnsmasq's configuration stays in place. The one from before the installation is in `/var/lib/homenetwork/configuration-origine.tar.gz`.
+HomeNetwork can be removed on its own: dnsmasq then goes on with the same configuration. Step by step, with the return to the original configuration and what to check first:
+[Uninstalling](INSTALLATION.md#uninstalling).
 
 ## Code
 
