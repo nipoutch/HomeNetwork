@@ -16,7 +16,8 @@ from homenetwork.conf import ConfError  # noqa: E402
 
 SSHD = shutil.which("sshd") or "/usr/sbin/sshd"
 real = pytest.mark.skipif(os.geteuid() != 0 or not os.path.exists(SSHD) or not shutil.which("ssh"), reason="il faut root et OpenSSH")
-NAME, SECRET = "essai-homenetwork", 'mot "de" pa$$e à %s\\n'
+WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")      # avec « -n 2 », deux essais tournent à la fois : chacun ses comptes
+NAME, SECRET = "essai-homenetwork" + WORKER, 'mot "de" pa$$e à %s\\n'
 
 
 @pytest.fixture
@@ -197,7 +198,7 @@ def test_wrong_password_and_new_identity(shells, server, account):
 
 # -- clés ------------------------------------------------------------------------------
 
-NEW = "essai-cle"
+NEW = "essai-cle" + WORKER
 
 
 def test_keys(shells, tmp_path):
