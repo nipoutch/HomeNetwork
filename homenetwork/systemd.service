@@ -1,0 +1,14 @@
+[Unit]
+Description=HomeNetwork, interface web pour dnsmasq
+# Volontairement indépendante de dnsmasq : elle doit rester joignable quand il est arrêté.
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/homenetwork
+ExecStart=/usr/bin/python3 -m homenetwork serve
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

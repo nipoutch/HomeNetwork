@@ -1,0 +1,21 @@
+# Versions
+
+[English](CHANGELOG.md) | **Français**
+
+## 2.8.0
+Première version publique, sous licence GPL version 3.
+
+- L'interface parle six langues : français, anglais, espagnol, italien, allemand et portugais. Chaque compte choisit la sienne dans le menu à son nom, « Langue et
+  couleurs » ; la page de connexion a aussi son menu. Alertes, journal, commande `homenetwork` et script SSH suivent la langue du serveur.
+- Un fichier par langue dans `homenetwork/static/lang` : une traduction se corrige sans toucher au code. `outils/langues.py` vérifie que rien ne manque.
+- Six thèmes de couleur, en clair et en sombre : orange, bleu, turquoise, vert, violet et ardoise. Par compte, et par défaut pour tout le serveur.
+- Configuration guidée : sur une installation neuve, un pas à pas s'ouvre à la première connexion, en anglais, et demande d'abord la langue. Mode simple (noms et Internet,
+  adresses, reverse proxy, page d'accueil, compte, mise en service) ou avancé, avec en plus les interfaces d'écoute, la surveillance, les alertes, la durée des baux,
+  le second serveur DNS et le cache.
+- Chaque étape se passe, l'ensemble aussi. Quitté en route, il se reprend. Rien ne change sur le réseau avant la dernière étape.
+- La plage d'adresses, la passerelle et le serveur DNS sont proposés d'après le réseau de la machine. Avant la mise en service, HomeNetwork cherche si un autre serveur
+  DHCP répond encore, celui de la box le plus souvent, et le dit.
+- Un serveur déjà en service garde le français et ne voit pas l'assistant s'ouvrir.
+- L'installation tient en une commande, et les mises à jour se cherchent sans jeton GitHub. Celui qui était enregistré est effacé du serveur.
+- Les fichiers du diagnostic ont des noms anglais.
+- Retiré : le passage des versions 1.x (`dnsfask`), et l'import de leurs exports `.sh`. Une version 2 importe les exports des versions 2.

@@ -1,0 +1,33 @@
+/* Les couleurs, communes à l'interface et au terminal. light-dark(clair, sombre) suit data-theme ; data-couleur change la teinte.
+   Ajouter un thème : un bloc ici, son nom dans look.py (COLORS) et dans app.js (THEMES). tests/test_browser.py vérifie les contrastes de tous. */
+:root {
+  color-scheme: dark;                              /* sombre par défaut, voir theme.js */
+  --fond: light-dark(#f1eeeb, #1f1b19);
+  --surface: light-dark(#fff, #2b2623);
+  --creux: light-dark(#f8f6f4, #25201d);
+  --trait: light-dark(#dad3cd, #463e39);
+  --encre: light-dark(#231d19, #f0e9e4);
+  --encre-2: light-dark(#675c54, #b5a9a0);
+  --ardoise: light-dark(#7d746d, #8d8279);         /* adresse connue hors DHCP */
+  --muet: light-dark(#8f8781, #968b83);
+}
+/* --accent : bail fixe, actions principales. --cable : bail dynamique, toujours loin de l'accent. */
+:root, [data-couleur=orange] { --accent: light-dark(#b84a06, #ff9447); --sur-accent: light-dark(#fff, #2b1200); --cable: light-dark(#17749b, #62bce0); --sur-cable: light-dark(#fff, #06202c); }
+:root[data-theme=light] { color-scheme: light; }
+
+/* Les autres thèmes gardent les mêmes clartés que l'orange, dans leur teinte (--h). --motif : la même chose pour le fond de la page de connexion. */
+:root:is([data-couleur=bleu], [data-couleur=turquoise], [data-couleur=vert], [data-couleur=violet], [data-couleur=ardoise]) {
+  --fond: light-dark(oklch(95% .007 var(--h)), oklch(22.6% .012 var(--h)));
+  --surface: light-dark(#fff, oklch(27.2% .015 var(--h)));
+  --creux: light-dark(oklch(97.4% .004 var(--h)), oklch(24.8% .013 var(--h)));
+  --trait: light-dark(oklch(87% .013 var(--h)), oklch(37% .02 var(--h)));
+  --encre: light-dark(oklch(23.5% .016 var(--h)), oklch(94% .009 var(--h)));
+  --encre-2: light-dark(oklch(47.5% .022 var(--h)), oklch(74.5% .022 var(--h)));
+  --ardoise: light-dark(oklch(56% .018 var(--h)), oklch(61% .02 var(--h)));
+  --muet: light-dark(oklch(62% .015 var(--h)), oklch(64% .018 var(--h)));
+}
+[data-couleur=bleu] { --h: 255; --motif: hue-rotate(195deg); --accent: light-dark(#1d5fc4, #82b4ff); --sur-accent: light-dark(#fff, #04183a); --cable: light-dark(#9a5200, #f0ae5c); --sur-cable: light-dark(#fff, #2a1600); }
+[data-couleur=turquoise] { --h: 200; --motif: hue-rotate(155deg); --accent: light-dark(#0a6b72, #55d0d4); --sur-accent: light-dark(#fff, #02282b); --cable: light-dark(#7a46b8, #c4a2f5); --sur-cable: light-dark(#fff, #200b3a); }
+[data-couleur=vert] { --h: 130; --motif: hue-rotate(60deg); --accent: light-dark(#44700c, #a8d65a); --sur-accent: light-dark(#fff, #172602); }
+[data-couleur=violet] { --h: 300; --motif: hue-rotate(245deg); --accent: light-dark(#7a3db8, #cba3ff); --sur-accent: light-dark(#fff, #240a40); --cable: light-dark(#0f7470, #5ccfc6); --sur-cable: light-dark(#fff, #02302c); }
+[data-couleur=ardoise] { --h: 260; --motif: hue-rotate(195deg) saturate(.25); --accent: light-dark(#46505f, #c5cedb); --sur-accent: light-dark(#fff, #171c24); }

@@ -1,0 +1,107 @@
+# Contrôle puis publie une version, quand VERSION (homenetwork/__init__.py) change sur main.
+# C'est cette Release que HomeNetwork propose ensuite dans « Service > Mise à jour ».
+#
+# GitHub ne fait que le nécessaire : outils/controles.py décide de ce qui est lancé, outils/CONTROLES.md dit pourquoi et combien ça coûte.
+name: release
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * 1"           # le lundi, et seulement s'il y a eu une version dans la semaine
+  workflow_dispatch:
+    inputs:
+      complet:
+        description: Tout contrôler (Debian 12 et 13, installation, navigateur)
+        type: boolean
+        default: false
+# Seul le travail « release » peut écrire dans le dépôt : les autres installent des paquets venus d'ailleurs.
+permissions:
+  contents: read
+# Un envoi plus récent arrête les contrôles du précédent, devenus inutiles.
+concurrency:
+  group: release-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+jobs:
+  # Quelques secondes, sur la machine la moins chère. Souvent le seul travail lancé.
+  plan:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      debian: ${{ steps.plan.outputs.debian }}
+      installation: ${{ steps.plan.outputs.installation }}
+      navigateur: ${{ steps.plan.outputs.navigateur }}
+      publier: ${{ steps.plan.outputs.publier }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: plan
+        run: python3 outils/controles.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPLET: ${{ inputs.complet }}
+  # Debian 12 (Python 3.11, dnsmasq 2.90) ou 13 (Python 3.13, dnsmasq 2.91). En root, donc avec un vrai SSH et une vraie restauration.
+  # Deux tests à la fois : presque deux fois plus court. Le navigateur a son propre travail.
+  tests:
+    needs: plan
+    if: needs.plan.outputs.debian != '[]'
+    strategy:
+      matrix:
+        debian: ${{ fromJSON(needs.plan.outputs.debian) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: debian:${{ matrix.debian }}
+    env:
+      HOMENETWORK_MACHINE_JETABLE: "1"
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Paquets
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git ca-certificates dnsmasq python3-flask python3-waitress python3-pytest python3-pytest-xdist openssl openssh-client openssh-server sudo iproute2 iputils-ping procps
+      - uses: actions/checkout@v5
+      - run: /usr/bin/python3 -m pytest -q -rs -n 2 --ignore tests/test_browser.py
+  # INSTALLATION.md suivi pas à pas, avec un vrai systemd : machine vide, bail DHCP, export, passage sur une machine neuve.
+  installation:
+    needs: plan
+    if: needs.plan.outputs.installation == 'true'
+    strategy:
+      matrix:
+        debian: ["12", "13"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: tests/installation.sh debian:${{ matrix.debian }}
+        env:
+          BRANCHE: ${{ github.ref_name }}
+  navigateur:
+    needs: plan
+    if: needs.plan.outputs.navigateur == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Paquets
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dnsmasq-base openssh-server
+          python3 -m venv /tmp/v
+          /tmp/v/bin/pip install -q flask waitress pytest pytest-xdist playwright
+          sudo /tmp/v/bin/playwright install --with-deps --only-shell chromium
+      - run: sudo /tmp/v/bin/python -m pytest -q -rs -n 2 --durations=5 tests/test_browser.py
+  release:
+    needs: [plan, tests, installation, navigateur]
+    # « installation » est souvent sauté, ce qui n'est pas un échec.
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.publier == 'true' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Release
+        run: |
+          version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' homenetwork/__init__.py)
+          python3 outils/controles.py notes > /tmp/notes.md
+          gh release create "v$version" --target "$GITHUB_SHA" --title "HomeNetwork $version" --notes-file /tmp/notes.md

@@ -1,0 +1,23 @@
+@font-face { font-family: "Atkinson Next"; src: url(fonts/next.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "Atkinson Mono"; src: url(fonts/mono.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+:root { --ecran: light-dark(#fff, var(--fond)); --barre: light-dark(var(--fond), var(--surface)); --orange: var(--accent); --sur-orange: var(--sur-accent); --rouge: light-dark(#ab1638, #ff95a6); }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { margin: 0; display: flex; flex-direction: column; height: 100dvh; background: var(--ecran); color: var(--encre); font: 400 16px/1.45 "Atkinson Next", "Segoe UI", system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 1rem; padding: .75rem 1.1rem; background: var(--barre); border-bottom: 1px solid var(--trait); }
+#titre { color: var(--orange); overflow-wrap: anywhere; }
+#etat { margin-left: auto; color: var(--encre-2); font-size: .9rem; white-space: nowrap; }
+#fin { padding: 1rem 1.1rem; background: var(--barre); border-bottom: 1px solid var(--trait); }
+#fin p { margin: 0 0 .7rem; max-width: 80ch; } #fin .alerte { color: var(--rouge); }
+#fin div, #fin form { display: flex; flex-wrap: wrap; gap: .5rem; }
+#fin input { font: inherit; color: inherit; background: var(--fond); border: 1px solid var(--trait); border-radius: 10px; padding: .5rem .8rem; width: 18rem; max-width: 100%; }
+#ecran { flex: 1; min-height: 0; padding: .5rem 0 0 .6rem; overflow: hidden; }
+button, a.btn { font: inherit; font-weight: 600; color: inherit; background: color-mix(in srgb, var(--encre) 9%, transparent); border: 0; border-radius: 10px; padding: .5rem 1rem; cursor: pointer; text-decoration: none; }
+button:hover, a.btn:hover { background: color-mix(in srgb, var(--encre) 17%, transparent); }
+button.fort { background: var(--orange); color: var(--sur-orange); } button.fort:hover { background: var(--orange); filter: brightness(1.1); }
+:focus-visible { outline: 3px solid var(--cable); outline-offset: 2px; }
+#touches { display: none; gap: .25rem; padding: .4rem .35rem; background: var(--barre); border-top: 1px solid var(--trait); overflow-x: auto; }
+#touches button { flex: 1 0 auto; min-height: 42px; padding: .3rem .45rem; border-radius: 8px; }
+#touches button[aria-pressed=true] { background: var(--orange); color: var(--sur-orange); }
+@media (pointer: coarse) { #touches { display: flex; } }
