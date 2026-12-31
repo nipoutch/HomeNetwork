@@ -733,7 +733,12 @@ def test_about_is_everywhere(web):
     page.click(".menu >> text=À propos")
     about = page.locator("dialog.apropos, dialog:has(.apropos)")
     assert VERSION in about.locator("dl").inner_text()
-    assert [a.get_attribute("href") for a in about.locator("a").all()] == [f"https://github.com/nipoutch/HomeNetwork{x}" for x in ("", f"/releases/tag/v{VERSION}", "/blob/main/README.md", "/blob/main/LICENSE")]
+    assert [a.get_attribute("href") for a in about.locator("a").all()] == [f"https://github.com/nipoutch/HomeNetwork{x}" for x in ("", f"/releases/tag/v{VERSION}", "/blob/main/README.fr.md", "/blob/main/LICENSE")]
+    page.click("dialog >> text=Dépendances et licences")
+    page.wait_for_selector("dialog tr:has-text('Waitress'):has-text('ZPL-2.1')")
+    assert about.locator("table").count() == 2 and about.locator("tr:has-text('dnsmasq')").inner_text().count("GPL") == 2
+    texts = page.evaluate("async (u) => (await fetch(u)).text()", about.locator("a:has-text('Textes de ces licences')").get_attribute("href"))
+    assert "Cole Bemis" in texts and "Hyperlegible Mono Project Authors" in texts
     photo(page, "a-propos")
     page.click("dialog >> text=Fermer")
     page.click(".pied >> text=À propos")
@@ -744,6 +749,10 @@ def test_about_is_everywhere(web):
     small = web.page("invite", viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     small.wait_for_selector(".pied >> text=À propos")
     small.click(".pied >> text=À propos")
+    small.click("dialog >> text=Dépendances et licences")                                                                     # un compte en lecture aussi
+    small.wait_for_selector("dialog tr:has-text('xterm.js')")
+    assert small.evaluate("(d => d.scrollWidth <= d.clientWidth)(document.querySelector('dialog'))")
+    photo(small, "a-propos-telephone")
     small.wait_for_selector("dialog >> text=Code sur GitHub")
 
 

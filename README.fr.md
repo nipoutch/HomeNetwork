@@ -330,15 +330,34 @@ HomeNetwork se retire seul : dnsmasq continue alors avec la même configuration.
 - `npm.py` : reverse proxies et API de Nginx Proxy Manager
 - `services.py` : services derrière le reverse proxy, DNS et NPM comparés
 - `update.py` : mise à jour depuis GitHub
+- `credits.py` : dépendances, versions et licences
 - `systemd.service` : l'unité systemd
 - `web.py` : API ; `static/` : la page (JavaScript sans dépendance), `static/lang/` : les traductions, `static/themes.css` : les couleurs
 - `tests/` : `python3 -m pytest` (dnsmasq doit être installé) ; `tests/installation.sh debian:13` suit le guide d'installation dans de vraies machines vides (Docker)
 
-Police Atkinson Hyperlegible, licence OFL (`static/fonts/OFL.txt`).
-Terminal xterm.js 6.0, licence MIT (`static/xterm/LICENSE`).
+## Dépendances
+
+« À propos », au bas de chaque page, les liste avec les versions en place, leur licence et un lien.
+
+**Fournies par le système.** Python, Flask (avec Werkzeug, Jinja2 et leurs bibliothèques), Waitress, dnsmasq, OpenSSL, OpenSSH et iproute2 sont des paquets Debian ou Ubuntu. Leurs
+versions ne sont pas figées : `apt upgrade` corrige leurs failles sans attendre une nouvelle version de HomeNetwork. Une Debian stable garde les mêmes versions principales toute
+sa vie. Chaque version de HomeNetwork est testée avec celles de Debian 12, et avec Debian 13 en plus si elle touche à l'installation, aux mises à jour ou à l'export :
+
+| | Python | Flask | Werkzeug | Waitress | dnsmasq |
+|---|---|---|---|---|---|
+| Debian 12 | 3.11 | 2.2.2 | 2.2.2 | 2.1.2 | 2.90 |
+| Debian 13 | 3.13 | 3.1.1 | 3.1.3 | 3.0.2 | 2.91 |
+
+Si une bibliothèque empêchait un jour l'interface de démarrer, dnsmasq continuerait : c'est un service à part. Le dossier de diagnostic donne les versions.
+
+**Livrées avec HomeNetwork**, pour qu'il marche sans Internet : xterm.js (MIT), les icônes Lucide (ISC, et MIT pour celles de Feather) et les polices Atkinson Hyperlegible (OFL).
+Leurs textes de licence sont dans [licences.txt](homenetwork/static/licences.txt). Pour remplacer un de ces fichiers, changez aussi sa version dans `credits.py` et son texte.
+
+Les icônes des services ne sont pas livrées : le serveur télécharge celles qu'il lui faut depuis [dashboard-icons](https://github.com/homarr-labs/dashboard-icons). Les logos
+appartiennent à leurs propriétaires.
 
 ## Licence
 
 HomeNetwork est un logiciel libre, sous [licence GNU GPL version 3](LICENSE). Copyright (C) 2026 nipoutch.
 Il est fourni sans aucune garantie. Une version modifiée que vous distribuez doit rester sous la même licence, avec son code source.
-Les composants cités ci-dessus gardent la leur. dnsmasq et Nginx Proxy Manager sont des projets indépendants.
+Les [dépendances](#dépendances) gardent la leur. dnsmasq et Nginx Proxy Manager sont des projets indépendants.

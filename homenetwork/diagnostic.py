@@ -12,7 +12,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import VERSION, dnsquery
+from . import VERSION, credits, dnsquery
 from .conf import Config, parse_option, records
 from .store import Store, diff, run, without_queries
 from .lang import T
@@ -142,6 +142,7 @@ def collect(store: Store, presence, proxies, settings: dict, resolver: tuple[str
     files["state.txt"] = "\n".join([
         T("Date : {0}", time.strftime('%Y-%m-%d %H:%M:%S %z')), T("HomeNetwork : {0}", VERSION), T("dnsmasq : {0}", store.version()),
         T("Système : {0}, noyau {1}, Python {2}, virtualisation {3}", release, platform.release(), platform.python_version(), command('systemd-detect-virt') or '?'),
+        T("Dépendances : {0}", ', '.join(f"{x['name']} {x['version'] or '?'}" for x in credits.installed(store.version())[1:])),
         T("Service : {0}, démarré {1}", service['state'], time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(service['since'])) if service['since'] else '?'),
         T("Fichiers changés depuis le démarrage : {0}", ', '.join(service['stale']) or '-'),
         T("Modifications en attente : {0}", '; '.join(store.labels) or '-'),

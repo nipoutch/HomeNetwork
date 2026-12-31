@@ -502,6 +502,7 @@ main > div > .faits { background: var(--surface); border-radius: var(--r-carte);
 .volets { display: grid; gap: 1.1rem; margin-top: 1.6rem; }
 .journal-tete { margin-top: 2.4rem; }
 .apropos .liens { display: flex; gap: .5rem; flex-wrap: wrap; } .apropos .faits { margin: 0; } .apropos .btn { color: var(--encre); } .apropos .btn.fort { color: var(--sur-orange); }
+.credits h3 { margin: 1rem 0 .2rem; } .credits table { font-size: .9rem; } .credits :is(th, td) { padding: .4rem .8rem .4rem 0; } .credits p { margin: .6rem 0 0; }
 .apropos .titre { display: inline-flex; align-items: center; gap: .7rem; color: var(--orange); } .apropos .titre svg { width: 1.8rem; height: 1.8rem; fill: currentColor; }
 /* les deux mises à jour côte à côte, puis les trois autres */
 @media (min-width: 1081px) { .volets { grid-template-columns: repeat(6, 1fr); } .volets > * { grid-column: span 2; } .volets > :nth-child(-n + 2) { grid-column: span 3; } }

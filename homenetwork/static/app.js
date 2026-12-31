@@ -348,14 +348,32 @@ function frame() {
 /** Lien vers le dépôt : son accueil, ou une page dedans. */
 const outside = (path, text, look = "") => h("a", { class: look, href: `https://github.com/${state ? state.repo : ""}${path}`, target: "_blank", rel: "noreferrer" }, text);
 
+/** Ce dont HomeNetwork a besoin, avec les versions en place et les licences : lu à l'ouverture. */
+function credits() {
+  const list = h("div", {}), link = (url, text) => h("a", { href: url, target: "_blank", rel: "noreferrer" }, text);
+  const box = h("details", { class: "credits" }, h("summary", {}, _("Dépendances et licences")), list);
+  const table = (title, rows) => [h("h3", { class: "petit" }, title), h("table", {}, h("thead", {}, h("tr", {}, [_("Nom"), _("Version"), _("Licence")].map((x) => h("th", {}, x)))),
+    h("tbody", {}, rows.map((x) => h("tr", {}, h("td", {}, link(x.url, x.name)), h("td", {}, x.version || "–"), h("td", {}, x.licence)))))];
+  box.addEventListener("toggle", async () => {
+    if (!box.open || list.firstChild) return;
+    list.append(h("p", { class: "faible petit" }, _("Lecture…")));
+    try {
+      const x = await api("credits");
+      list.replaceChildren(...table(_("Fournies par le système"), x.installed), h("p", { class: "faible petit" }, _("Mises à jour avec lui, par apt.")),
+        ...table(_("Livrées avec HomeNetwork"), x.shipped), h("p", { class: "faible petit" }, link("/static/licences.txt", _("Textes de ces licences"))));
+    } catch (e) { list.replaceChildren(h("p", { class: "erreur" }, e.message)); }
+  });
+  return box;
+}
+
 /** « À propos » : au bas de chaque page, et à la fin du menu « Administration ». */
 function about() {
   const d = openDialog(h("div", { class: "contenu apropos" }, h("h2", {}, brand()),
     h("p", {}, _("Interface web pour dnsmasq et Nginx Proxy Manager, pensée pour la maison et les petits bureaux.")),
     h("dl", { class: "faits" }, [[_("Version"), state.version], ["dnsmasq", state.dnsmasq || _("version inconnue")], [_("Machine"), state.host]].flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
-    h("p", { class: "liens" }, outside("", _("Code sur GitHub"), "btn"), outside(`/releases/tag/v${state.version}`, _("Nouveautés de la {0}", state.version), "btn"), outside("/blob/main/README.md", _("Mode d'emploi"), "btn")),
+    h("p", { class: "liens" }, outside("", _("Code sur GitHub"), "btn"), outside(`/releases/tag/v${state.version}`, _("Nouveautés de la {0}", state.version), "btn"), outside(`/blob/main/README${LANG === "fr" ? ".fr" : ""}.md`, _("Mode d'emploi"), "btn")),
     h("p", { class: "faible petit" }, _("Logiciel libre, sans aucune garantie, sous "), outside("/blob/main/LICENSE", _("licence GPL version 3")), "."),
-    h("p", { class: "faible petit" }, _("Avec dnsmasq, Flask, Waitress, xterm.js, les icônes Lucide et la police Atkinson Hyperlegible.")),
+    credits(),
     h("div", { class: "boutons" }, h("button", { class: "btn fort", onclick: () => d.close() }, _("Fermer")))));
 }
 

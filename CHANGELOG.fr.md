@@ -2,6 +2,13 @@
 
 [English](CHANGELOG.md) | **Français**
 
+## 2.8.2
+- « À propos » liste les dépendances, avec les versions en place, leur licence et un lien.
+- `static/licences.txt` rassemble les textes de licence des fichiers livrés avec HomeNetwork. Les mentions des icônes Feather et de la police Atkinson Hyperlegible Mono étaient incomplètes.
+- Le dossier de diagnostic donne les versions des bibliothèques.
+- README : quelles dépendances, quelles versions sont testées, ce qui se passe quand elles sont mises à jour.
+- « Mode d'emploi », dans « À propos », ouvre le guide en français quand l'interface est en français.
+
 ## 2.8.1
 - Guide complet pour mettre à jour et désinstaller, dans `INSTALLATION.fr.md` : retirer HomeNetwork en gardant dnsmasq, remettre la configuration d'origine, tout effacer.
 - Corrigé : un serveur mis à jour depuis la 2.7.0 ou une version plus ancienne pouvait passer en anglais. Il garde maintenant toujours le français, jusqu'à ce qu'on choisisse une autre langue.

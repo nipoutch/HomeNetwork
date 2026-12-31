@@ -21,7 +21,7 @@ from flask.sessions import SecureCookieSessionInterface
 from itsdangerous import BadSignature
 from werkzeug.http import parse_cookie
 
-from . import VERSION, conf as C, devices as D, diagnostic, dnsquery, otp, qr, services as S, setup as G
+from . import VERSION, conf as C, credits, devices as D, diagnostic, dnsquery, otp, qr, services as S, setup as G
 from .address import Address, cards, links
 from .backup import LIMIT, Imports, export
 from .dashboard import BASE, Dashboard
@@ -496,6 +496,10 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         return jsonify(user={k: g.user[k] for k in ("name", "label", "role", "lang", "color")}, look={"lang": style.lang, "color": style.color}, home=dashboard.enabled, update=updater.available() if admin else "", package=newer() if admin else None, host=hostname, version=VERSION, repo=s["repo"], dnsmasq=package.version, service=store.status(),
                        newcomers=presence.book.newcomers(), address=moved(), setup=guide.status() if admin else "",
                        pending={"labels": store.labels, "files": sorted(store.pending), "conflicts": store.conflicts()})
+
+    @app.route("/api/credits")
+    def parts():
+        return jsonify(installed=credits.installed(package.version), shipped=credits.shipped())
 
     # -- configuration guidée ------------------------------------------------------------
 

@@ -2,6 +2,13 @@
 
 **English** | [Français](CHANGELOG.fr.md)
 
+## 2.8.2
+- “About” lists the dependencies, with the versions in place, their licences and links.
+- `static/licences.txt` gathers the licence texts of the files shipped with HomeNetwork. The notices of the Feather icons and of the Atkinson Hyperlegible Mono font were incomplete.
+- The diagnostic folder gives the versions of the libraries.
+- README: which dependencies, which versions are tested, what happens when they are updated.
+- “User guide”, in “About”, opens the French one when the interface is in French.
+
 ## 2.8.1
 - Full guide for updating and uninstalling, in `INSTALLATION.md`: remove HomeNetwork and keep dnsmasq, put the original configuration back, erase everything.
 - Fixed: a server updated from version 2.7.0 or earlier could switch to English. It now always keeps French, until another language is chosen.
