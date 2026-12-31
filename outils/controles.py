@@ -12,7 +12,7 @@ import sys
 
 # Ce que seule une installation sur une machine vide vérifie. Une version qui y touche passe tous les contrôles.
 INSTALLATION = ["install.sh", "installer.sh", "tests/installation.sh", "homenetwork/systemd.service",
-                *(f"homenetwork/{n}.py" for n in ("address", "backup", "package", "update"))]
+                *(f"homenetwork/{n}.py" for n in ("address", "backup", "package", "system", "update"))]
 WEEK = datetime.timedelta(days=7)
 
 

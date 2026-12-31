@@ -31,7 +31,8 @@ from .ports import KNOWN, Ports
 from .presence import MOST, Presence
 from .security import SLEEP, STRANGER, USUAL, Gate, Sessions, printable
 from .shell import Shells
-from .store import CONFIG, NAME, ConfError, Store, run
+from .store import CONFIG, NAME, ConfError, Store
+from .system import run
 from .update import Updater, read_json
 from .users import Users
 from .watch import Watch, look, touch

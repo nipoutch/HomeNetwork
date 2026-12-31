@@ -2,7 +2,7 @@
 
   1. check()    : dernière Release publiée, comparée à la version en service ;
   2. install()  : télécharge le code du commit étiqueté, le contrôle, l'essaie à blanc,
-                  puis confie le remplacement à un processus séparé (systemd-run), car
+                  puis confie le remplacement à un processus séparé (system.py), car
                   un service ne peut pas survivre à son propre redémarrage ;
   3. apply_job(): ce processus remplace le code, redémarre HomeNetwork et attend que la
                   nouvelle version réponde. Sinon il remet l'ancienne.
@@ -29,7 +29,8 @@ import urllib.request
 
 from . import VERSION
 from .conf import ConfError
-from .store import NAME, run
+from .store import NAME
+from .system import detached, interface, reload, run
 from .lang import T, current, set_default
 
 MAX_ARCHIVE = 30 * 1024 * 1024
@@ -239,9 +240,7 @@ class Updater:
         job.update(source=self.path(source), version=version, old=VERSION, lang=current())
         write_private(self.path("job.json"), json.dumps(job))
         self.started = time.time()
-        code, out = run([self.s["systemd_run"], "--collect", "--quiet", f"--unit={self.s['app_service']}-update",
-                         f"--property=WorkingDirectory={runner}", sys.executable, "-B", "-m", f"{NAME}.update",
-                         self.path("job.json")])
+        code, out = detached(self.s, f"{self.s['app_service']}-update", runner, sys.executable, "-B", "-m", f"{NAME}.update", self.path("job.json"))
         if code:
             self.started = 0.0
             raise ConfError(T("Le programme de mise à jour n'a pas démarré : {0}", out))
@@ -282,7 +281,7 @@ def apply_job(path: str, timeout: float = 25) -> bool:
     set_default(job.get("lang", ""))
     update_dir = os.path.dirname(path)
     code, unit = os.path.join(job["app_dir"], NAME), job["unit_file"]
-    old = os.path.join(update_dir, "replaced")
+    old, service = os.path.join(update_dir, "replaced"), interface(job)
 
     def put(folder: str) -> None:
         fresh = code + ".new"
@@ -294,9 +293,9 @@ def apply_job(path: str, timeout: float = 25) -> bool:
         shutil.copyfile(kept if os.path.isfile(kept) else os.path.join(code, UNIT), unit)
 
     def restart() -> None:
-        run([job["systemctl"], "daemon-reload"])
-        run([job["systemctl"], "reset-failed", job["app_service"]])
-        run([job["systemctl"], "restart", job["app_service"]])
+        reload(job)
+        service.forgive()
+        service.restart()
 
     time.sleep(0.8)                        # laisse partir la réponse HTTP vers le navigateur
     error, start = "", time.time()
@@ -313,7 +312,7 @@ def apply_job(path: str, timeout: float = 25) -> bool:
         error = T("Remplacement impossible : {0}.", e)
     log = ""
     if error:
-        log = run([job["journalctl"], "-u", job["app_service"], "-n", "30", "--no-pager", "-o", "cat"])[1]
+        log = service.journal(30, dates=False)
         again = time.time()
         put(old)
         restart()

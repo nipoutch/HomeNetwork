@@ -311,6 +311,7 @@ HomeNetwork se retire seul : dnsmasq continue alors avec la même configuration.
 ## Code
 
 - `conf.py` : lecture et édition des fichiers dnsmasq (texte seulement)
+- `system.py` : tout ce qui est demandé à systemd (services, journal, programmes séparés) ; aucun autre module ne l'appelle
 - `store.py` : modifications en attente, application, historique, service, baux
 - `dnsquery.py` : petit client DNS pour « Tester »
 - `diagnostic.py` : explication d'un test, dossier de diagnostic

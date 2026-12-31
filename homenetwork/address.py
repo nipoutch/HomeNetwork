@@ -13,7 +13,8 @@ import threading
 import time
 
 from .conf import ConfError, split_comment, tokens
-from .store import Store, run
+from .store import Store
+from .system import run
 from .update import read_json, write_private
 from .lang import T
 

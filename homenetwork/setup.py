@@ -19,7 +19,7 @@ from . import conf as C
 from .address import links
 from .conf import Config, ConfError
 from .presence import MOST
-from .store import run
+from .system import run
 from .update import read_json, write_private
 from .lang import T
 

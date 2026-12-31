@@ -32,7 +32,8 @@ from . import VERSION
 from .address import KNOWN, WAITING, bare, in_ranges, move_address, neighbours
 from .address import cards as network_cards
 from .conf import CRITICAL, RUNS, bare_key, split_comment, tokens, usual_place
-from .store import CONFIG, DEFAULTS, NAME, ConfError, Store, atomic_write, run, sha
+from .store import CONFIG, DEFAULTS, NAME, ConfError, Store, atomic_write, sha
+from .system import detached, dnsmasq, interface, run
 from .update import read_json, write_private
 from .lang import T, current, log as note, set_default, several
 
@@ -206,7 +207,7 @@ def resume(store: Store, wait: float = 3.0) -> None:
     while saved := read_json(path):
         if {a.split("/")[0] for c in _machine()["cards"] for a in c["addresses"]} & set(saved["addresses"]):
             os.unlink(path)
-            run([store.s["systemctl"], "enable", store.s["service"]])
+            store.service.enable()
             with store.lock:
                 good, log = store.restart()
             if good:
@@ -307,7 +308,7 @@ class Import:
         self.extra = sorted({ln.path for ln in here.lines if ln.role == "conf"} - set(self.texts))
         before = {p: self._keep(p) for p in [*self.texts, *self.extra, self.config]}
         aside, moved = next(p for n in range(100) if not os.path.exists(p := f"{state}.avant-{stamp}" + (f"-{n}" if n else ""))), False
-        run([self.full["systemctl"], "stop", self.full["service"]])
+        dnsmasq(self.full).stop()
         try:
             os.rename(state, aside)
             moved = True
@@ -415,7 +416,7 @@ class Import:
 
     def _finish(self, store: Store, problem: str, alive: list[str], state: str) -> None:
         """dnsmasq ne démarre que s'il est à sa place : deux serveurs DHCP sur un même réseau se gênent."""
-        ctl, was = lambda *args: run([self.full["systemctl"], *args, self.full["service"]]), T(" ou ").join(self.expected)  # noqa: E731
+        service, was = dnsmasq(self.full), T(" ou ").join(self.expected)
         self.good, self.log = True, ""
         if self.renamed:
             self.done.append(T("Carte réseau adaptée : ") + ", ".join(T("{0} devient {1}", a, b) for a, b in self.renamed.items()) + ".")
@@ -424,7 +425,7 @@ class Import:
         if self.far:
             self.warn.append(T("Cette machine est sur un autre réseau : les plages DHCP et les adresses fixes sont à corriger, page Réglages."))
         if problem:
-            ctl("disable")
+            service.disable()
             self.warn.append(T("dnsmasq n'a pas été démarré. {0} Corrigez la configuration, puis démarrez-le.", problem))
             return
         if time.time() - self.old["time"] > 30 * 86400:
@@ -433,7 +434,7 @@ class Import:
             old, new = self.moved
             self.done.append(several(self.lines, T("Configuration adaptée à l'adresse {1} ({0} ligne)."), T("Configuration adaptée à l'adresse {1} ({0} lignes)."), new))
             if alive:
-                ctl("disable")
+                service.disable()
                 self.todo.append(T("Éteignez l'ancien serveur, qui répond encore, puis cliquez sur « Démarrer », en haut de la page. Deux serveurs DHCP à la fois se gêneraient."))
             self.todo += [T("Les appareils demandent encore leur DNS à {0} : coupez et rallumez leur réseau.", old),
                           T("Changez l'adresse sur les appareils et serveurs réglés à la main sur {0}, et dans Nginx Proxy Manager s'il mène à HomeNetwork.", old)]
@@ -444,7 +445,7 @@ class Import:
             if alive:
                 return
         elif not self.home:
-            ctl("disable")
+            service.disable()
             write_private(os.path.join(state, WAITING), json.dumps({"addresses": self.expected}))      # lu par resume()
             # Le serveur est chez lui à cette adresse-là, pas à celle d'aujourd'hui, qui est provisoire.
             write_private(os.path.join(state, KNOWN), json.dumps({"known": self.known}))
@@ -452,7 +453,7 @@ class Import:
                 self.todo.append(T("Éteignez l'ancien serveur, qui répond encore."))
             self.todo.append(T("Donnez l'adresse {0} à cette machine. dnsmasq démarrera tout seul.", was))
             return
-        ctl("enable")
+        service.enable()
         self.good, self.log = store.restart()
         if self.good:
             self.done.append(T("dnsmasq tourne avec cette configuration."))
@@ -487,8 +488,8 @@ class Imports:
         with os.fdopen(os.open(os.path.join(self.folder, "donnees"), os.O_WRONLY | os.O_CREAT, 0o600), "wb") as f:
             f.write(found.data)
         write_private(os.path.join(self.folder, "job.json"), json.dumps({"id": ident, "keep": keep, "cards": cards, "settings": self.store.s, "config": self.config, "lang": current()}))
-        code, out = run([self.store.s["systemd_run"], "--collect", "--quiet", f"--unit={NAME}-import", f"--property=WorkingDirectory={os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}",
-                         sys.executable, "-B", "-m", f"{NAME}.backup", os.path.join(self.folder, "job.json")])
+        code, out = detached(self.store.s, f"{NAME}-import", os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             sys.executable, "-B", "-m", f"{NAME}.backup", os.path.join(self.folder, "job.json"))
         if code:
             raise ConfError(T("L'import n'a pas démarré : {0}", out))
 
@@ -508,16 +509,16 @@ def job(path: str) -> bool:
     for name in ("donnees", "job.json"):               # en clair : ne reste pas sur le disque
         os.unlink(os.path.join(folder, name))
     time.sleep(0.8)                                    # laisse partir la réponse HTTP vers le navigateur
-    ctl = lambda *args: run([settings["systemctl"], *args, settings["app_service"]])  # noqa: E731
-    ctl("stop")
+    service = interface(settings)
+    service.stop()
     try:
         result = Import.opened(data, settings, todo["config"]).run(todo["keep"], todo["cards"])
     except Exception as e:  # noqa: BLE001              quoi qu'il arrive, l'interface doit repartir et le dire
         result = {"ok": False, "failed": True, "done": [], "todo": [], "log": "", "warn": [T("L'import a échoué ({0}). La configuration d'avant a été remise.", e)]}
     os.makedirs(folder, mode=0o700, exist_ok=True)
     write_private(os.path.join(folder, "resultat.json"), json.dumps({"id": todo["id"], "time": time.time(), **result}, ensure_ascii=False))
-    ctl("reset-failed")
-    ctl("start")
+    service.forgive()
+    service.start()
     return result["ok"]
 
 

@@ -110,10 +110,10 @@ def test_starts_when_the_address_arrives(tmp_path, monkeypatch):
     mark, calls, cards = tmp_path / "state" / B.WAITING, [], [[], ["10.0.0.9/24"], ["10.0.0.2/24"]]
     mark.write_text('{"addresses": ["10.0.0.2"]}')
     monkeypatch.setattr(B, "_machine", lambda: {"cards": [{"addresses": cards.pop(0)}]})
-    monkeypatch.setattr(B, "run", lambda args: calls.append(args[1:]) or (0, ""))
+    monkeypatch.setattr(app.store.service, "enable", lambda: calls.append("enable") or (0, ""))
     monkeypatch.setattr(app.store, "restart", lambda: calls.append("restart") or (True, ""))
     B.resume(app.store, wait=0)
-    assert calls == [["enable", "dnsmasq"], "restart"] and not cards and not mark.exists()
+    assert calls == ["enable", "restart"] and not cards and not mark.exists()
     B.resume(app.store, wait=0)                    # plus rien à attendre
     assert len(calls) == 2
 

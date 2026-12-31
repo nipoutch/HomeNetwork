@@ -22,7 +22,8 @@ import threading
 import time
 
 from .conf import ConfError
-from .store import Store, run
+from .store import Store
+from .system import outside, run
 from .update import DAY, read_json, write_private
 from .lang import T, log as note
 
@@ -153,7 +154,7 @@ class Package:
 
     def _outside(self, *cmd: str) -> tuple[int, str]:
         """Lance une installation hors de HomeNetwork : s'il s'arrêtait au milieu, elle irait quand même au bout."""
-        return run([self.store.s["systemd_run"], "--quiet", "--wait", "--collect", "--pipe", "--unit=homenetwork-dnsmasq", *(f"--setenv={k}={v}" for k, v in QUIET.items()), *cmd], 600)
+        return outside(self.store.s, "homenetwork-dnsmasq", QUIET, *cmd)
 
     def _answers(self) -> bool:
         return self.store.settled() or self.store.restart()[0]

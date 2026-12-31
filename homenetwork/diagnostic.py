@@ -14,7 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import VERSION, credits, dnsquery
 from .conf import Config, parse_option, records
-from .store import Store, diff, run, without_queries
+from .store import Store, diff, without_queries
+from .system import interface, run, virtualisation
 from .lang import T
 
 MAX_TEXT = 300_000                                 # caractères gardés par fichier (la fin, plus récente)
@@ -141,7 +142,7 @@ def collect(store: Store, presence, proxies, settings: dict, resolver: tuple[str
     service = store.status()
     files["state.txt"] = "\n".join([
         T("Date : {0}", time.strftime('%Y-%m-%d %H:%M:%S %z')), T("HomeNetwork : {0}", VERSION), T("dnsmasq : {0}", store.version()),
-        T("Système : {0}, noyau {1}, Python {2}, virtualisation {3}", release, platform.release(), platform.python_version(), command('systemd-detect-virt') or '?'),
+        T("Système : {0}, noyau {1}, Python {2}, virtualisation {3}", release, platform.release(), platform.python_version(), virtualisation() or '?'),
         T("Dépendances : {0}", ', '.join(f"{x['name']} {x['version'] or '?'}" for x in credits.installed(store.version())[1:])),
         T("Service : {0}, démarré {1}", service['state'], time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(service['since'])) if service['since'] else '?'),
         T("Fichiers changés depuis le démarrage : {0}", ', '.join(service['stale']) or '-'),
@@ -150,7 +151,7 @@ def collect(store: Store, presence, proxies, settings: dict, resolver: tuple[str
         T("Réglages de HomeNetwork :"), json.dumps({k: v for k, v in settings.items() if k != "password"}, indent=2, ensure_ascii=False), "",
         T("Adresses :"), command("ip", "-br", "addr"), "", T("Routes :"), command("ip", "route"), "",
         T("Ports 53, 67 et 8053 :"), "\n".join(r for r in command("ss", "-lunt").split("\n") if re.search(r":(53|67|547|8053)\s", r)), "",
-        T("Démarrage de dnsmasq :"), command(store.s["systemctl"], "cat", store.s["service"])])
+        T("Démarrage de dnsmasq :"), store.service.definition(timeout=8)])
 
     paths = [*live.files, "/etc/default/dnsmasq", "/etc/resolv.conf"]
     for path in dict.fromkeys(paths):
@@ -181,8 +182,7 @@ def collect(store: Store, presence, proxies, settings: dict, resolver: tuple[str
                                               "interval": presence.interval}, indent=1, ensure_ascii=False)
     if options.get("journal"):
         files["log-dnsmasq.txt"] = store.journal(1500, queries=False) or T("Rien.")
-        files["log-homenetwork.txt"] = without_queries(
-            command(store.s["journalctl"], "-u", store.s["app_service"], "-n", "200", "--no-pager", "-o", "short-iso"))
+        files["log-homenetwork.txt"] = without_queries(interface(store.s).journal(200, timeout=8))
 
     mask = Masker(bool(options.get("mask", True)))
     out = {name: mask(text if len(text) <= MAX_TEXT else T("(début coupé)\n") + text[-MAX_TEXT:]) for name, text in sorted(files.items())}

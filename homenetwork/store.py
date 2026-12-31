@@ -19,13 +19,13 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import tempfile
 import threading
 import time
 
 from .conf import CRITICAL, LONGEST, Config, ConfError, bare_key, refuse_dangerous
 from .lang import T
+from .system import dnsmasq, run
 
 NAME = __package__             # « homenetwork » : nom du paquet, des dossiers, du service et de la commande
 CONFIG = f"/etc/{NAME}/config.json"
@@ -59,20 +59,6 @@ class ApplyError(ConfError):
     def __init__(self, message: str, log: str = ""):
         super().__init__(message)
         self.log = log
-
-
-def run(cmd: list[str], timeout: int = 30) -> tuple[int, str]:
-    """Lance une commande (sans shell) et renvoie (code retour, sortie)."""
-    env = {**os.environ, "LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}
-    try:
-        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, env=env)
-        return p.returncode, p.stdout.decode("utf-8", "replace").strip()
-    except FileNotFoundError:
-        return 127, T("Commande introuvable : {0}", cmd[0])
-    except PermissionError:
-        return 126, T("Exécution interdite : {0}", cmd[0])
-    except subprocess.TimeoutExpired:
-        return 124, T("{0} n'a pas répondu en {1} s", ' '.join(cmd), timeout)
 
 
 def atomic_write(path: str, text: str) -> None:
@@ -158,6 +144,7 @@ class UsefulLog:
 class Store:
     def __init__(self, settings: dict):
         self.s = {**DEFAULTS, **settings}
+        self.service = dnsmasq(self.s)
         self.lock = threading.RLock()
         os.makedirs(os.path.join(self.s["state_dir"], "versions"), mode=0o700, exist_ok=True)
         self.pending_file = os.path.join(self.s["state_dir"], "pending.json")
@@ -401,11 +388,8 @@ class Store:
 
     # -- service ----------------------------------------------------------------
 
-    def _ctl(self, *args: str) -> tuple[int, str]:
-        return run([self.s["systemctl"], *args, self.s["service"]])
-
     def active(self) -> bool:
-        return self._ctl("is-active", "--quiet")[0] == 0
+        return self.service.active()
 
     def settled(self) -> bool:
         """Vrai si le service est actif et le reste une demi-seconde plus tard."""
@@ -418,9 +402,8 @@ class Store:
         return False
 
     def restart(self) -> tuple[bool, str]:
-        # Sans reset-failed, systemd refuse plus de cinq démarrages en dix secondes.
-        self._ctl("reset-failed")
-        code, out = self._ctl("restart")
+        self.service.forgive()
+        code, out = self.service.restart()
         if code == 0 and self.settled():
             self._lasting()
             return True, ""
@@ -428,8 +411,8 @@ class Store:
 
     def _lasting(self) -> None:
         """Démarré depuis l'interface, dnsmasq doit aussi démarrer avec la machine : un import a pu l'en empêcher."""
-        if self._ctl("is-enabled", "--quiet")[0]:
-            self._ctl("enable")
+        if not self.service.enabled():
+            self.service.enable()
 
     def control(self, action: str) -> None:
         with self.lock:
@@ -438,26 +421,21 @@ class Store:
                 if not ok:
                     raise ApplyError(T("dnsmasq n'a pas redémarré."), log)
             elif action == "start":
-                self._ctl("reset-failed")
-                code, out = self._ctl("start")
+                self.service.forgive()
+                code, out = self.service.start()
                 if code or not self.settled():
                     raise ApplyError(T("dnsmasq n'a pas démarré."), out + "\n" + self.journal(25))
                 self._lasting()
             elif action == "stop":
-                code, out = self._ctl("stop")
+                code, out = self.service.stop()
                 if code:
                     raise ApplyError(T("dnsmasq ne s'est pas arrêté."), out)
             else:
                 raise ConfError(T("Action inconnue."))
 
     def status(self) -> dict:
-        _, out = run([self.s["systemctl"], "show", self.s["service"],
-                      "-p", "ActiveState", "-p", "SubState", "-p", "ActiveEnterTimestampMonotonic", "-p", "MainPID"])
-        props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
-        since = None
-        mono = props.get("ActiveEnterTimestampMonotonic", "0")
-        if props.get("ActiveState") == "active" and mono.isdigit() and int(mono):
-            since = time.time() - (time.monotonic() - int(mono) / 1e6)
+        state, began = self.service.state()
+        since = time.time() - (time.monotonic() - began) if state == "active" and began else None
         # Un fichier édité en SSH après le démarrage n'est pas encore pris en compte.
         stale = []
         if since:
@@ -470,8 +448,7 @@ class Store:
                         stale.append(path)
                 except OSError:
                     pass
-        return {"active": props.get("ActiveState") == "active", "state": props.get("ActiveState", "unknown"),
-                "since": since, "stale": stale}
+        return {"active": state == "active", "state": state, "since": since, "stale": stale}
 
     def version(self) -> str:
         code, out = run([self.s["dnsmasq"], "--version"])
@@ -496,7 +473,7 @@ class Store:
             except OSError as e:
                 return T("Journal {0} illisible : {1}", facility, e)
         count = lines if queries else max(lines, 20000)
-        text = run([self.s["journalctl"], "-u", self.s["service"], "-n", str(count), "--no-pager", "-o", "short-iso"])[1]
+        text = self.service.journal(count)
         return text if queries else "\n".join([r for r in text.split("\n") if not QUERY.search(r)][-lines:])
 
     # -- baux -----------------------------------------------------------------
@@ -533,7 +510,7 @@ class Store:
                 raise ConfError(T("Ce bail n'existe plus."))
             path, was_active = self.lease_file(), self.active()
             if was_active:
-                code, out = self._ctl("stop")
+                code, out = self.service.stop()
                 if code:
                     raise ApplyError(T("dnsmasq ne s'est pas arrêté, aucun bail supprimé."), out)
             try:

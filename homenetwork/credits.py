@@ -9,7 +9,7 @@ import platform
 import re
 from importlib import metadata
 
-from .store import run
+from .system import run
 
 
 def library(name: str) -> str:

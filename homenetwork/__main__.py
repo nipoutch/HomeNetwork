@@ -15,7 +15,8 @@ import time
 from . import VERSION
 from .backup import Import, export, resume
 from .conf import ConfError
-from .store import CONFIG, DEFAULTS, NAME, Store, run
+from .store import CONFIG, DEFAULTS, NAME, Store
+from .system import interface
 from .update import write_private
 from .users import Users
 from .look import Look
@@ -70,11 +71,11 @@ def bring(path: str, settings: dict, config: str, keep: bool, auto: bool) -> int
     if ask and input(T("Toute la configuration de cette machine va être remplacée. Une copie en est gardée. Continuer ? [O/n] ")).strip().lower() not in ("", "o", "oui", "y", "yes", "s", "si", "sí", "sim", "j", "ja"):
         print(T("Rien n'a changé."))
         return 1
-    run([store.s["systemctl"], "stop", store.s["app_service"]])
+    interface(store.s).stop()
     try:
         out = found.run(keep and bool(x["new"]))
     finally:
-        run([store.s["systemctl"], "start", store.s["app_service"]])
+        interface(store.s).start()
     print()
     for line in out["done"]:
         print(line)

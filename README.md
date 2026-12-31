@@ -291,6 +291,7 @@ HomeNetwork can be removed on its own: dnsmasq then goes on with the same config
 Comments are in French, names in English.
 
 - `conf.py`: reading and editing dnsmasq's files (text only)
+- `system.py`: everything asked of systemd (services, logs, separate programs); no other module calls it
 - `store.py`: pending changes, applying, history, service, leases
 - `dnsquery.py`: small DNS client for “Test”
 - `diagnostic.py`: explanation of a test, diagnostic folder
