@@ -57,6 +57,10 @@ def net(tmp_path, monkeypatch):
     return n
 
 
+def hook(url):
+    return {"webhook": {"on": True, "url": url}}
+
+
 def test_look(site):
     for code, good in ((200, True), (302, True), (401, True), (404, True), (500, False), (502, False)):
         site.code = code
@@ -83,7 +87,7 @@ def test_silent_service(monkeypatch):
 
 def test_only_changes_are_announced(net, site):
     net.up["wol"] = "rien n'écoute sur le port 8090"            # déjà en panne avant la première visite
-    net.watch.save(site.url + "/webhook/x", W.KINDS)
+    net.watch.save(hook(site.url + "/webhook/x"), W.KINDS)
     net.watch.step()
     net.watch.step()
     assert site.got == [] and net.watch.state["tile:wol"]["ok"] is False
@@ -102,7 +106,7 @@ def test_only_changes_are_announced(net, site):
 
 
 def test_one_failure_is_not_an_outage(net, site):
-    net.watch.save(site.url, W.KINDS)
+    net.watch.save(hook(site.url), W.KINDS)
     net.watch.step()
     answers = iter([(False, 0, "x"), (True, 3, "")])
     subjects = net.subjects
@@ -113,12 +117,12 @@ def test_one_failure_is_not_an_outage(net, site):
 
 def test_quiet_and_chosen_kinds(net, site):
     net.quiet = {"wol"}
-    net.watch.save(site.url, ["service"])
+    net.watch.save(hook(site.url), ["service"])
     net.watch.step()
     net.up["wol"], net.new = "x", [{"mac": "aa:bb:cc:00:00:01", "ip": "10.0.0.9", "name": ""}]
     net.watch.step()
     assert site.got == []
-    net.watch.save(site.url, W.KINDS)
+    net.watch.save(hook(site.url), W.KINDS)
     net.new = [*net.new, {"mac": "aa:bb:cc:00:00:02", "ip": "10.0.0.10", "name": "tel"}]
     net.certs = [{"id": "1:1", "name": "*.maison.lan", "expires": "x", "at": time.time() + 3.5 * 86400}, {"id": "1:2", "name": "loin", "expires": "x", "at": time.time() + 60 * 86400}]
     net.watch.step()
@@ -128,12 +132,12 @@ def test_quiet_and_chosen_kinds(net, site):
 
 
 def test_messages_wait_for_the_webhook(net, site):
-    net.watch.save(site.url, W.KINDS)
+    net.watch.save(hook(site.url), W.KINDS)
     net.watch.step()
     site.code, net.up["photo"] = 404, "x"
     site.text = b'{"message":"The requested webhook \\"POST x\\" is not registered."}'
     net.watch.step()
-    assert "activez le workflow" in net.watch.error and net.watch.settings()["waiting"] == 1
+    assert "activez le workflow" in net.watch.errors["webhook"] and net.watch.settings()["channels"]["webhook"]["waiting"] == 1
     site.got.clear()
     again = net.again()                                         # gardé sur le disque
     site.code = 200
@@ -141,17 +145,17 @@ def test_messages_wait_for_the_webhook(net, site):
     assert site.got == []                                       # pas avant le délai
     again.queue[0]["next"] = 0
     again.flush()
-    assert len(site.got) == 1 and again.settings()["waiting"] == 0 and again.error == ""
+    assert len(site.got) == 1 and again.settings()["channels"]["webhook"]["waiting"] == 0 and not again.errors
 
 
 def test_address_and_trial(net, site):
     for bad in ("ftp://x", "http://", "n8n", "http://a b", "http://n8n:5678/webhook-test/abc"):
         with pytest.raises(ConfError):
-            net.watch.save(bad, [])
-    net.watch.test(site.url)
+            net.watch.save(hook(bad), [])
+    net.watch.test("webhook", {"url": site.url})
     assert site.got[0][2]["title"] == "Essai de HomeNetwork"
     with pytest.raises(ConfError, match="injoignable"):
-        net.watch.test("http://127.0.0.1:9/x")
+        net.watch.test("webhook", {"url": "http://127.0.0.1:9/x"})
 
 
 # -- journal et fichiers modifiés (store.py) ---------------------------------------------------

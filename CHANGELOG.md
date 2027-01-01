@@ -2,6 +2,16 @@
 
 **English** | [Français](CHANGELOG.fr.md)
 
+## 2.10.0-beta.1
+Beta version.
+
+- Alerts through ntfy: server, topic, access token or account, priority. A notification on your phone, without an outside service.
+- Alerts by email: TLS, STARTTLS or no encryption, with or without an account, and the settings of common providers already filled in.
+- ntfy, email and webhook can be used alone or together. A failure of one does not hold the others, and each error is explained.
+- A dnsmasq stop is announced even when names no longer resolve: HomeNetwork remembers the last address of your sending servers.
+- Your webhook is kept as it is.
+- Spanish and Italian: the texts of 2.9.0 now use the same form of address as the rest.
+
 ## 2.9.0
 - Service page, “Versions offered”: “Stable”, or “Early adopter” to also receive the beta versions. Nothing changes for those who leave it alone.
 - Before the first beta, HomeNetwork keeps its stable version and its data. “Go back to stable”, or `homenetwork stable` from the keyboard, restores both. The dnsmasq configuration is not touched.

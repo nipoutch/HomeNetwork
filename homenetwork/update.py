@@ -389,7 +389,7 @@ def apply_job(path: str, timeout: float = 25) -> bool:
     shutil.copytree(code, os.path.join(old, NAME), ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copyfile(unit, os.path.join(old, f"{NAME}.service"))
     try:
-        if job["keep"] or job["back"]:
+        if job["back"] or is_beta(job["version"]):
             service.stop()                 # personne n'écrit pendant la copie
             copy_data(state, os.path.join(old, "data"))
             saved = os.path.join(old, "data")

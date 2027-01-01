@@ -127,7 +127,7 @@ for the line below. A tile's pencil gives it its own choice, a text of yours, th
 theirs too. The suggested tints follow the theme; a free colour stays the same in both.
 
 “Turn off the home page”, same menu: HomeNetwork opens on Network and everything needs an account. Tiles are kept. Their services are no longer tested, unless an alert
-webhook is set.
+alert channel is set.
 
 ## The /etc/hosts file and Proxmox
 
@@ -146,7 +146,26 @@ fix its address first.
 
 ## Alerts
 
-Service page, “Set up alerts”. HomeNetwork sends a JSON message by POST to the given address. With n8n: a “Webhook” node in POST, “Production URL”, workflow active, then the
+Service page, “Set up alerts”. Three channels, to be used alone or together; each one can be tried before it is saved, and a failure of one does not hold the others.
+
+**ntfy**, for a notification on your phone without an outside service: the address of your server, the topic, and if needed an access token or an account allowed to write to it.
+
+**Email**: the outgoing server (SMTP) of your provider, or your own. “Provider” fills in the server, the port and the encryption of the most common ones; “Other server” lets you
+enter everything.
+
+| Encryption | Usual port | Note |
+|---|---|---|
+| TLS | 465 | encrypted from the start |
+| STARTTLS | 587 | nothing is sent if the server does not offer it |
+| None | 25 | only for a server on your own network |
+
+HomeNetwork signs in with PLAIN, LOGIN or CRAM-MD5, depending on what the server offers, or without an account if the username is empty. Gmail, Yahoo and iCloud require an “app
+password”, to be created in your account. OAuth2 is not supported: Microsoft (Outlook.com, Microsoft 365) is giving up password sign-in and is therefore not recommended.
+
+Passwords and tokens never leave the server: the interface only says whether there is one. They are written in clear text in `/var/lib/homenetwork/alerts.json`, readable by root
+only, and are part of the encrypted export.
+
+**Webhook**: HomeNetwork sends a JSON message by POST to the given address. With n8n: a “Webhook” node in POST, “Production URL”, workflow active, then the
 node of your choice (Telegram, e-mail…) with `{{ $json.body.title }}` and `{{ $json.body.message }}`.
 
     {"source": "HomeNetwork", "host": "dns", "time": "2026-12-23T20:00:00+00:00", "level": "alerte",
@@ -305,6 +324,7 @@ Comments are in French, names in English.
 - `ports.py`: monitored ports
 - `dashboard.py`: home page tiles and icons
 - `watch.py`: monitoring of services, and alerts
+- `notify.py`: sending of alerts through ntfy, email or a webhook
 - `package.py`: dnsmasq version, search and update through apt
 - `shell.py`, `preparer-ssh.sh`: SSH connections, keys and terminals
 - `backup.py`: full export and import

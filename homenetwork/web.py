@@ -1008,7 +1008,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
                 out.append({"id": "proxy:" + p.saved["id"], "kind": "proxy", "name": T("Le reverse proxy {0}", p.saved['label']), "quiet": False,
                             "test": lambda ip=ip: touch(ip), "tail": several(count, T("{0} service passe par lui."), T("{0} services passent par lui."))})
         # Accueil désactivé : ses services ne sont plus testés, sauf si des alertes sont envoyées.
-        for t in dashboard.tiles(services)[0] if dashboard.enabled or watch.url else ():
+        for t in dashboard.tiles(services)[0] if dashboard.enabled or watch.active else ():
             if t["watched"]:
                 out.append({"id": "tile:" + t["id"], "kind": "service", "name": t["title"], "url": t["proxy"] or t["direct"], "quiet": t["quiet"], "test": service(t["direct"])})
         return out
@@ -1041,12 +1041,12 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
 
     @app.route("/api/alerts", methods=["POST"])
     def alerts_save():
-        watch.save(body().get("url"), body().get("kinds"))
+        watch.save(body().get("channels"), body().get("kinds"))
         return jsonify(watch.settings())
 
     @app.route("/api/alerts/test", methods=["POST"])
     def alerts_test():
-        watch.test(body().get("url"))
+        watch.test(body().get("channel"), body().get("settings"))
         return jsonify(ok=True)
 
     # -- connexions SSH -------------------------------------------------------------------

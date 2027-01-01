@@ -1,11 +1,11 @@
-"""Surveillance : chaque service répond-il vraiment ? Et alertes envoyées à un webhook (n8n…).
+"""Surveillance : chaque service répond-il vraiment ? Et alertes, envoyées par les canaux de notify.py.
 
 Une fois par minute, dans un fil à part :
 
   1. chaque service de l'accueil est ouvert à son adresse directe. Toute réponse HTTP suffit, même
      « connectez-vous » ; une erreur 5xx ou un silence comptent comme une panne ;
   2. dnsmasq et les reverse proxies sont interrogés de la même façon ;
-  3. ce qui a changé depuis la dernière annonce part vers le webhook, en un seul message par passage.
+  3. ce qui a changé depuis la dernière annonce part par chaque canal réglé (webhook, ntfy, e-mail), en un seul message par passage.
 
 Une panne n'est annoncée qu'au deuxième échec de suite. Au premier passage, ce qui est déjà en panne ne
 déclenche rien : on ne signale que les changements.
@@ -15,17 +15,15 @@ from __future__ import annotations
 import http.client
 import json
 import os
-import re
 import socket
-import ssl
 import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from . import VERSION
 from .conf import ConfError
+from .notify import CHANNELS, Partly, request
 from .update import read_json, write_private
 from .lang import N, T, later, several
 
@@ -35,37 +33,13 @@ DAY = 86400
 SOON = 14 * DAY                # NPM renouvelle à 30 jours de la fin : à 14, le renouvellement a échoué
 RETRY = (60, 120, 300, 600, 1800, 3600)
 KEEP = DAY                     # un message qui n'a pas pu partir est abandonné après un jour
+MOST = 200                     # messages en attente par canal
 
 KINDS = {"service": N("Service en panne ou rétabli"), "dnsmasq": N("dnsmasq arrêté ou rétabli"), "proxy": N("Reverse proxy en panne ou rétabli"),
          "appareil": N("Nouvel appareil sur le réseau"), "certificat": N("Certificat qui expire dans moins de 14 jours"),
          "connexion": N("Essais répétés de mot de passe sur HomeNetwork"),
          "version": N("Nouvelle version de dnsmasq ou de HomeNetwork")}
 LATER = ("connexion", "version")                   # arrivées après la 2.2.0
-
-
-def request(url: str, ip: str = "", data: bytes | None = None, timeout: float = WAIT, check: bool = False) -> tuple[int, bytes]:
-    """(code HTTP, début de la réponse), sans suivre les redirections.
-
-    « ip » évite de passer par le DNS : la surveillance doit marcher quand dnsmasq est arrêté.
-    """
-    u = urllib.parse.urlsplit(url)
-    if u.scheme == "https":
-        context = ssl.create_default_context()
-        if not check:                              # certificat maison : seule compte la réponse, on n'envoie rien
-            context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
-        conn = http.client.HTTPSConnection(u.hostname, u.port, timeout=timeout, context=context)
-    else:
-        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=timeout)
-    if ip:
-        conn._create_connection = lambda address, *rest, **more: socket.create_connection((ip, address[1]), *rest, **more)
-    try:
-        conn.request("GET" if data is None else "POST", (u.path or "/") + (f"?{u.query}" if u.query else ""), data, {
-            "User-Agent": f"HomeNetwork/{VERSION}", "Accept": "*/*", "Connection": "close",
-            **({"Content-Type": "application/json"} if data is not None else {})})
-        res = conn.getresponse()
-        return res.status, res.read(2000) if data is not None else b""
-    finally:
-        conn.close()
 
 
 def look(url: str, ip: str = "") -> tuple[bool, float, str]:
@@ -112,66 +86,77 @@ class Watch:
         self.path, self.memory = os.path.join(folder, "alerts.json"), os.path.join(folder, "alerts-state.json")
         self.subjects, self.facts, self.resolve, self.hostname = subjects, facts, resolve, hostname
         saved, past = read_json(self.path) or {}, read_json(self.memory) or {}
-        self.url: str = saved.get("url", "")
+        # « url » et « kinds » : le format d'avant la 2.10, que les versions plus anciennes savent lire.
+        self.ways: dict[str, dict] = {"webhook": {"url": saved["url"]} if saved.get("url") else saved.get("webhook", {}), "ntfy": saved.get("ntfy", {}), "mail": saved.get("mail", {})}
+        self.on = [k for k in CHANNELS if self.ways[k] and saved.get("on", {}).get(k, True)]
         # Une sorte d'alerte arrivée après le dernier réglage est active : on ne l'a jamais refusée.
         seen = saved.get("all", [k for k in KINDS if k not in LATER])
         self.kinds: list[str] = [k for k in KINDS if k in saved.get("kinds", KINDS) or k not in seen]
         self.told: dict[str, dict] = past.get("told", {})          # ce qui a déjà été annoncé : id → {ok, since}
-        self.queue: list[dict] = past.get("queue", [])             # messages pas encore partis
+        self.queue: list[dict] = past.get("queue", [])             # messages pas encore partis, un par canal
+        self.known: dict[str, str] = past.get("known", {})         # dernière adresse des serveurs d'envoi : l'arrêt de dnsmasq s'annonce sans DNS
         self.state: dict[str, dict] = {}                           # id → {ok, since, ms, why, fails}
-        self.error, self.sent = "", 0.0
+        self.errors: dict[str, str] = {}
+        self.sent: dict[str, float] = {}
+        self.broken = ""                                           # la surveillance elle-même
         self.lock, self.wake = threading.Lock(), threading.Event()
 
     # -- réglages ------------------------------------------------------------------
 
+    @property
+    def active(self) -> bool:
+        return bool(self.on)
+
     def settings(self) -> dict:
-        return {"url": self.url, "kinds": self.kinds, "all": [(k, T(v)) for k, v in KINDS.items()], "error": self.error, "sent": self.sent, "waiting": len(self.queue)}
+        """Pour l'interface : jamais de secret, seulement s'il y en a un."""
+        waiting = [x.get("to", "webhook") for x in self.queue]
+        return {"kinds": self.kinds, "all": [(k, T(v)) for k, v in KINDS.items()], "broken": self.broken, "channels": {k: {
+            **c.shown(self.ways[k]), "on": k in self.on, "set": bool(self.ways[k]), "server": c.host(self.ways[k]) if self.ways[k] else "",
+            "error": self.errors.get(k, ""), "sent": self.sent.get(k, 0), "waiting": waiting.count(k)} for k, c in CHANNELS.items()}}
 
-    @staticmethod
-    def clean(url) -> str:
-        url = str(url or "").strip()
-        if not url:
-            return ""
-        try:
-            u = urllib.parse.urlsplit(url)
-            good = u.scheme in ("http", "https") and bool(u.hostname) and (u.port is None or u.port > 0) and not re.search(r"[\s\x00-\x1f]", url)
-        except ValueError:
-            good = False
-        if not good or len(url) > 1000:
-            raise ConfError(T("L'adresse du webhook n'est pas valide. Exemple : https://n8n.exemple.fr/webhook/homenetwork"))
-        if "/webhook-test/" in url:
-            raise ConfError(T("C'est l'adresse d'essai de n8n : elle ne marche que quelques instants. Prenez « Production URL » dans le nœud Webhook."))
-        return url
-
-    def save(self, url, kinds) -> None:
-        url = self.clean(url)
+    def save(self, channels: dict, kinds) -> None:
+        """Un canal absent ne change pas. Éteint (« on » à faux), il garde ses réglages, sans même les contrôler."""
+        fresh, on = dict(self.ways), set(self.on)
+        for k, x in (channels or {}).items():
+            if k not in CHANNELS or not isinstance(x, dict):
+                raise ConfError(T("Ce canal d'alerte n'existe pas."))
+            if x.get("on"):
+                fresh[k] = CHANNELS[k].clean(x, self.ways[k])
+            (on.add if x.get("on") and fresh[k] else on.discard)(k)
         with self.lock:
-            if url != self.url:
-                self.queue, self.error, self.sent = [], "", 0.0
-            self.url, self.kinds = url, [k for k in KINDS if k in (kinds or [])]
-            write_private(self.path, json.dumps({"url": self.url, "kinds": self.kinds, "all": list(KINDS)}))
+            for k in CHANNELS:                     # ce qui attendait de partir ailleurs n'est pas envoyé à la nouvelle adresse
+                if k not in on or k in self.on and CHANNELS[k].host(fresh[k]) != CHANNELS[k].host(self.ways[k]):
+                    self.queue = [q for q in self.queue if q.get("to", "webhook") != k]
+                if k not in on or fresh[k] != self.ways[k]:
+                    self.errors.pop(k, None)
+                    self.sent.pop(k, None)
+            self.ways, self.on, self.kinds = fresh, [k for k in CHANNELS if k in on], [k for k in KINDS if k in (kinds or [])]
+            write_private(self.path, json.dumps({"url": fresh["webhook"].get("url", "") if "webhook" in on else "", "kinds": self.kinds, "all": list(KINDS),
+                                                 "webhook": fresh["webhook"], "ntfy": fresh["ntfy"], "mail": fresh["mail"], "on": {k: k in on for k in CHANNELS}}, ensure_ascii=False))
             self._remember()
 
     def _remember(self) -> None:
-        write_private(self.memory, json.dumps({"told": self.told, "queue": self.queue}, ensure_ascii=False))
+        write_private(self.memory, json.dumps({"told": self.told, "queue": self.queue, "known": self.known}, ensure_ascii=False))
 
     # -- envoi -----------------------------------------------------------------------
 
-    def post(self, url: str, message: dict) -> None:
-        """Envoie un message. Lève ConfError avec une explication si le webhook ne l'a pas pris."""
-        host = urllib.parse.urlsplit(url).hostname
+    def where(self, host: str) -> str:
+        """Adresse où joindre ce serveur. Vide : la connexion la trouvera elle-même."""
+        if ip := self.resolve(host):
+            return ip
         try:
-            status, text = request(url, self.resolve(host), json.dumps(message, ensure_ascii=False).encode(), 15, check=True)
-        except ssl.SSLCertVerificationError:
-            raise ConfError(T("Le certificat de {0} n'est pas reconnu. Utilisez l'adresse directe du service, en http.", host)) from None
-        except (OSError, http.client.HTTPException) as e:
-            raise ConfError(T("{0} est injoignable ({1}).", host, getattr(e, 'strerror', None) or e or type(e).__name__)) from None
-        if status == 404 and b"webhook" in text.lower():
-            raise ConfError(T("n8n ne connaît pas ce webhook : activez le workflow, et choisissez la méthode POST dans le nœud Webhook."))
-        if status == 403:
-            raise ConfError(T("{0} refuse l'accès (403). S'il est derrière une liste d'accès, utilisez son adresse directe.", host))
-        if not 200 <= status < 300:
-            raise ConfError(T("{0} a répondu une erreur {1}.", host, status) if status >= 400 else T("{0} redirige ailleurs : indiquez l'adresse finale.", host))
+            found = [x[4][0] for x in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+        except (OSError, UnicodeError):
+            return self.known.get(host, "")        # plus de DNS, souvent parce que dnsmasq est arrêté : la dernière adresse connue
+        first = next((ip for ip in found if ":" not in ip), found[0])
+        if first != host:
+            self.known = {**{h: a for h, a in self.known.items() if h in {CHANNELS[k].host(self.ways[k]) for k in self.on}}, host: first}
+        return ""
+
+    def post(self, channel: str, settings: dict, message: dict) -> None:
+        """Envoie un message. Lève ConfError avec une explication s'il n'est pas pris."""
+        way = CHANNELS[channel]
+        way.send(settings, message, self.where(way.host(settings)))
 
     def message(self, events: list[dict]) -> dict:
         lines = [e["message"] for e in events]
@@ -179,28 +164,39 @@ class Watch:
                 "level": "alerte" if any(not e["ok"] for e in events) else "info",
                 "title": events[0]["title"] if len(events) == 1 else T("{0} événements sur le réseau", len(events)), "message": "\n".join(lines), "events": events}
 
-    def test(self, url) -> None:
-        url = self.clean(url)
-        if not url:
+    def test(self, channel: str, settings: dict) -> None:
+        """Envoie un essai avec ces réglages, sans les enregistrer."""
+        if channel not in CHANNELS or not isinstance(settings, dict):
+            raise ConfError(T("Ce canal d'alerte n'existe pas."))
+        ready = CHANNELS[channel].clean(settings, self.ways[channel])
+        if not ready:
             raise ConfError(T("Indiquez l'adresse du webhook."))
-        self.post(url, self.message([{"type": "essai", "ok": True, "id": "essai", "name": T("Essai"), "title": T("Essai de HomeNetwork"),
-                                      "message": T("Les alertes de HomeNetwork arrivent bien jusqu'ici.")}]))
+        self.post(channel, ready, self.message([{"type": "essai", "ok": True, "id": "essai", "name": T("Essai"), "title": T("Essai de HomeNetwork"),
+                                                 "message": T("Les alertes de HomeNetwork arrivent bien jusqu'ici.")}]))
 
     def flush(self) -> None:
-        """Envoie les messages en attente, dans l'ordre ; s'arrête au premier échec."""
-        while self.queue and self.url:
-            item = self.queue[0]
-            if time.time() < item["next"]:
+        """Envoie les messages en attente, dans l'ordre. Un canal en panne s'arrête à son premier échec, sans retenir les autres."""
+        for k in list(self.on):
+            self._flush(k)
+
+    def _flush(self, k: str) -> None:
+        while mine := [x for x in self.queue if x.get("to", "webhook") == k]:
+            item, settings = mine[0], self.ways[k]
+            if time.time() < item["next"] or k not in self.on:
                 return
             try:
-                self.post(self.url, item["message"])
-                self.error, self.sent = "", time.time()
-            except ConfError as e:
-                self.error = str(e)
+                self.post(k, settings, item["message"])
+                self.errors.pop(k, None)
+                self.sent[k] = time.time()
+            except Partly as e:
+                self.errors[k], self.sent[k] = str(e), time.time()
+            except Exception as e:                 # même inattendu, l'échec d'un canal ne retient ni les autres ni la surveillance
+                self.errors[k] = str(e) if isinstance(e, ConfError) else T("Échec inattendu : {0}", e)
                 item["tries"] += 1
                 item["next"] = time.time() + RETRY[min(item["tries"], len(RETRY)) - 1]
                 if time.time() - item["at"] < KEEP:
-                    self._remember()
+                    with self.lock:
+                        self._remember()
                     return
             with self.lock:
                 self.queue = [x for x in self.queue if x is not item]
@@ -278,8 +274,11 @@ class Watch:
         before, now = self.told, time.time()
         found = self.events(subjects, self.facts(), now)
         with self.lock:
-            if found and self.url:
-                self.queue.append({"message": self.message(found), "at": now, "next": 0, "tries": 0})
+            if found:
+                message = self.message(found)
+                for k in self.on:
+                    if sum(x.get("to", "webhook") == k for x in self.queue) < MOST:
+                        self.queue.append({"to": k, "message": message, "at": now, "next": 0, "tries": 0})
             if found or before != self.told:
                 self._remember()
         self.flush()
@@ -290,8 +289,9 @@ class Watch:
                 start = time.monotonic()
                 try:
                     self.step()
+                    self.broken = ""
                 except Exception as e:             # la surveillance ne s'arrête pas pour un fichier illisible
-                    self.error = T("Surveillance interrompue : {0}", e)
+                    self.broken = T("Surveillance interrompue : {0}", e)
                 self.wake.wait(max(5, EVERY - (time.monotonic() - start)))
                 self.wake.clear()
         threading.Thread(target=loop, daemon=True, name="watch").start()

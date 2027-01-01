@@ -134,7 +134,7 @@ Une tuile a un titre et une ligne dessous. « Disposition » dit ce qu'elles aff
 couleur de fond. Les groupes ont aussi la leur. Les teintes proposées suivent le thème ; une couleur libre reste la même dans les deux.
 
 « Désactiver l'accueil », même menu : HomeNetwork s'ouvre sur Réseau et tout demande un compte. Les tuiles sont gardées. Leurs services ne sont plus testés,
-sauf si un webhook d'alerte est réglé.
+sauf si un canal d'alerte est réglé.
 
 ## Le fichier /etc/hosts et Proxmox
 
@@ -154,7 +154,27 @@ Les ports sont attachés à l'adresse IP : pour une machine en bail dynamique, f
 
 ## Alertes
 
-Page Service, « Régler les alertes ». HomeNetwork envoie un message JSON en POST à l'adresse donnée. Avec n8n : nœud « Webhook » en POST, « Production
+Page Service, « Régler les alertes ». Trois canaux, à utiliser seuls ou ensemble ; chacun s'essaie avant d'être enregistré, et la panne de l'un ne retient pas les autres.
+
+**ntfy**, pour une notification sur le téléphone sans passer par un service extérieur : l'adresse de votre serveur, le sujet, et si besoin un jeton d'accès ou un compte
+qui a le droit d'y écrire.
+
+**E-mail** : le serveur d'envoi (SMTP) de votre fournisseur, ou le vôtre. « Fournisseur » remplit le serveur, le port et le chiffrement des plus courants ; « Autre serveur »
+laisse tout saisir.
+
+| Chiffrement | Port habituel | Remarque |
+|---|---|---|
+| TLS | 465 | chiffré dès la connexion |
+| STARTTLS | 587 | l'envoi s'arrête si le serveur ne le propose pas |
+| Aucun | 25 | seulement pour un serveur de votre réseau |
+
+HomeNetwork se connecte par PLAIN, LOGIN ou CRAM-MD5, selon ce que le serveur propose, ou sans compte si l'identifiant est vide. Gmail, Yahoo et iCloud demandent un « mot de passe
+d'application », à créer dans votre compte. OAuth2 n'est pas géré : Microsoft (Outlook.com, Microsoft 365) abandonne la connexion par mot de passe et n'est donc pas conseillé.
+
+Mots de passe et jetons ne ressortent pas du serveur : l'interface dit seulement s'il y en a un. Ils sont écrits en clair dans `/var/lib/homenetwork/alerts.json`, lisible par root
+seulement, et pris dans l'export chiffré.
+
+**Webhook** : HomeNetwork envoie un message JSON en POST à l'adresse donnée. Avec n8n : nœud « Webhook » en POST, « Production
 URL », workflow activé, puis le nœud de votre choix (Telegram, e-mail…) avec `{{ $json.body.title }}` et `{{ $json.body.message }}`.
 
     {"source": "HomeNetwork", "host": "dns", "time": "2026-12-23T20:00:00+00:00", "level": "alerte",
@@ -325,6 +345,7 @@ HomeNetwork se retire seul : dnsmasq continue alors avec la même configuration.
 - `ports.py` : ports surveillés
 - `dashboard.py` : tuiles de l'accueil et icônes
 - `watch.py` : surveillance des services et alertes
+- `notify.py` : envoi des alertes par ntfy, e-mail ou webhook
 - `package.py` : version de dnsmasq, recherche et mise à jour par apt
 - `static/icons.js` : icônes de Lucide (licence ISC), réduites à celles qui servent
 - `shell.py`, `preparer-ssh.sh` : connexions SSH, clés et terminaux

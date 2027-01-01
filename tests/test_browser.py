@@ -343,12 +343,57 @@ def test_alerts(web):
     page = web.page("admin", accept_downloads=True)
     page.goto(web.url + "#service")
     page.click("text=Régler les alertes")
+    page.click("dialog [data-canal=webhook] >> text=Webhook")
     champ(page, "Adresse du webhook").fill(web.hook)
-    page.click("text=Envoyer un essai")
+    page.click("dialog [data-canal=webhook] >> text=Envoyer un essai")
     page.wait_for_selector("text=Message d'essai envoyé")
     assert "Essai de HomeNetwork" in web.got[0]
     valider(page)
-    page.wait_for_selector("text=Envoyées à 127.0.0.1")
+    page.wait_for_selector(".envois:has-text('par 127.0.0.1')")
+
+
+def test_alerts_by_ntfy_and_mail(web, monkeypatch):
+    """Les champs utiles seulement, les réglages du fournisseur choisi, et jamais le secret dans la page."""
+    from homenetwork import notify
+    sent = []
+    for way in (notify.Ntfy, notify.Mail):
+        monkeypatch.setattr(way, "send", classmethod(lambda cls, x, message, ip: sent.append((cls.name, dict(x)))))
+    page = web.page("admin")
+    page.goto(web.url + "#service")
+    page.click("text=Régler les alertes")
+    assert not page.locator("dialog .canal-corps:visible").count()
+    ntfy, mail = page.locator("dialog [data-canal=ntfy]"), page.locator("dialog [data-canal=mail]")
+    ntfy.locator("text=ntfy").first.click()
+    ntfy.locator("input[placeholder='https://ntfy.exemple.fr']").fill("https://ntfy.maison.lan")
+    ntfy.locator("input[placeholder=homenetwork]").fill("maison")
+    assert not ntfy.locator("input[type=password]").is_visible()
+    ntfy.locator("select").first.select_option("token")
+    ntfy.locator("input[type=password]").fill("tk_secret")
+    assert not ntfy.locator("text=Nom du compte").is_visible()
+    mail.locator("text=E-mail").first.click()
+    mail.locator("select").first.select_option("Gmail")
+    assert mail.locator("input[placeholder='smtp.exemple.fr']").input_value() == "smtp.gmail.com" and mail.locator("select").nth(1).input_value() == "starttls"
+    mail.locator("text=Gmail demande un").wait_for()
+    champ(page, "Identifiant").fill("moi@gmail.com")
+    champ(page, "Identifiant").blur()
+    assert champ(page, "Expéditeur").input_value() == champ(page, "Destinataires").input_value() == "moi@gmail.com"
+    mail.locator("input[type=password]").fill("mot secret")
+    mail.locator("text=Envoyer un essai").click()
+    page.wait_for_selector("text=Message d'essai envoyé")
+    assert sent[0][0] == "mail" and sent[0][1]["port"] == 587 and sent[0][1]["secret"] == "mot secret" and not web.app.watch.on
+    photo(page, "alertes-canaux")
+    valider(page)
+    page.wait_for_selector(".envois:has-text('smtp.gmail.com')")
+    assert web.app.watch.on == ["ntfy", "mail"]
+    page.click("text=Régler les alertes")
+    assert mail.locator("input[type=password]").input_value() == "" and mail.locator("input[type=password]").get_attribute("placeholder") == "Inchangé"
+    page.click("dialog >> text=Annuler")
+    small = web.page("admin", viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    small.goto(web.url + "#service")
+    small.click("text=Régler les alertes")
+    small.wait_for_selector("dialog [data-canal=mail] .canal-corps")
+    assert small.evaluate("(d => d.scrollWidth <= d.clientWidth)(document.querySelector('dialog'))")
+    photo(small, "alertes-telephone")
 
 
 def test_export_then_import(web, monkeypatch):
@@ -1705,10 +1750,11 @@ def test_guided_setup_advanced_and_skipping_it(neuf):
     etape(page, "Reverse proxy")
     assert web.app.presence.scope
     page.click(".avancee >> text=Alertes")
+    page.click(".guide [data-canal=webhook] >> text=Webhook")
     page.fill(".guide label.champ:has-text('Adresse du webhook') input", web.hook)
     page.click("text=Continuer")
     etape(page, "Votre compte")
-    assert web.app.watch.settings()["url"] == web.hook
+    assert web.app.watch.settings()["channels"]["webhook"]["url"] == web.hook
     page.click("text=Activer la double authentification")
     page.wait_for_selector("dialog input[name=code]")
     page.keyboard.press("Escape")

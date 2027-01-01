@@ -603,3 +603,8 @@ body.lecture :is(.ecrit, td.actions > *, .reglages .lien, .enregistrer, .outils 
 }
 @media (max-width: 430px) { .bandeau nav .ico { display: none; } .bandeau nav a { padding: 0 .75rem; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* Canaux d'alerte : chacun s'ouvre sous sa case. */
+.canal { border-radius: 12px; background: var(--creux); padding: .85rem 1rem; } .canal > .coche { font-weight: 600; }
+.canal-corps { display: grid; gap: 1rem; margin-top: 1rem; } .canal-corps[hidden], .canal-corps [hidden] { display: none; }
+.envois { display: grid; gap: .5rem; overflow-wrap: anywhere; }

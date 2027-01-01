@@ -832,11 +832,8 @@ async function pageGuide(root, page) {
       return { title: _("Voulez-vous une page d'accueil ?"), lead: _("Une tuile par service, avec son état : pratique pour toute la maison."), body: [on.node], save: async () => { await api("dashboard/enabled", { on: on.value === "oui" }); await refreshState(); } };
     },
     alertes() {
-      const url = text(f.alerts.url, { inputmode: "url", placeholder: "http://192.168.1.11:5678/webhook/homenetwork" }), kinds = f.alerts.all.map(([id, label]) => [id, tick(!f.alerts.url || f.alerts.kinds.includes(id), label)]);
-      const test = h("button", { class: "btn", type: "button", onclick: () => busy(test, _("Envoi…"), async () => { try { await api("alerts/test", { url: url.value }); toast(_("Message d'essai envoyé.")); } catch (e) { showError(e, _("Essai refusé")); } }) }, _("Essayer"));
-      return { title: _("Voulez-vous être prévenu ?"), lead: _("Une panne, un appareil inconnu, une mise à jour : HomeNetwork l'envoie à un webhook, par exemple celui de n8n, qui vous écrit où vous voulez."),
-        body: [field(_("Adresse du webhook"), url, _("Laissez vide pour ne rien recevoir.")), h("fieldset", { class: "cases" }, h("legend", {}, _("Me prévenir pour")), kinds.map(([, k]) => k.node)), h("div", {}, test)],
-        save: () => api("alerts", { url: url.value, kinds: kinds.filter(([, k]) => k.checked).map(([id]) => id) }) };
+      const x = alertFields(f.alerts);
+      return { title: _("Voulez-vous être prévenu ?"), lead: _("Une panne, un appareil inconnu, une mise à jour : HomeNetwork vous l'envoie par ntfy, par e-mail ou à un webhook. Sans case cochée, vous ne recevrez rien."), body: x.nodes, save: x.save };
     },
     compte() {
       const on = h("button", { class: "btn", type: "button", icon: "shield-check", onclick: async () => {
@@ -3124,23 +3121,92 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-/** Alertes envoyées à un webhook, n8n par exemple. */
+/** Réglages d'envoi des fournisseurs courants : serveur, port, chiffrement, et s'ils demandent un « mot de passe d'application ». */
+const MAILERS = [["Gmail", "smtp.gmail.com", 587, "starttls", true], ["Yahoo", "smtp.mail.yahoo.com", 465, "tls", true], ["iCloud", "smtp.mail.me.com", 587, "starttls", true], ["Orange", "smtp.orange.fr", 465, "tls"],
+  ["Free", "smtp.free.fr", 587, "starttls"], ["OVH", "ssl0.ovh.net", 465, "tls"], ["Infomaniak", "mail.infomaniak.com", 465, "tls"], ["IONOS", "smtp.ionos.fr", 465, "tls"]];
+const CHANNEL_TITLE = { ntfy: () => "ntfy", mail: () => _("E-mail"), webhook: () => _("Webhook (n8n…)") };
+
+/** Les canaux d'alerte : une case ouvre les réglages de chacun, qui s'essaient sans être enregistrés. Sert à la page Service et à la configuration guidée. */
+function alertFields(a) {
+  const line = (value, props) => h("input", { value: value === undefined || value === null ? "" : String(value), autocomplete: "off", spellcheck: "false", ...props });
+  const secret = (known) => h("input", { type: "password", autocomplete: "new-password", placeholder: known ? _("Inchangé") : "" });
+  const pick = (value, options) => h("select", {}, options.map(([id, label]) => h("option", { value: id, selected: String(id) === String(value) }, label)));
+  const row = (...kids) => h("div", { class: "deux" }, kids);
+  const { ntfy: n, mail: m, webhook: w } = a.channels;
+
+  const forms = {
+    ntfy() {
+      const url = line(n.url, { inputmode: "url", placeholder: "https://ntfy.exemple.fr" }), topic = line(n.topic, { placeholder: "homenetwork" }), user = line(n.user), key = secret(n.secret);
+      const auth = pick(n.auth, [["none", _("Aucune")], ["token", _("Jeton d'accès")], ["password", _("Nom et mot de passe")]]);
+      const priority = pick(n.priority, [[3, _("Normale")], [4, _("Haute")], [5, _("Urgente")]]);
+      const userRow = field(_("Nom du compte"), user), keyRow = field("", key), label = keyRow.firstChild;
+      const draw = () => { userRow.hidden = auth.value !== "password"; keyRow.hidden = auth.value === "none"; label.textContent = auth.value === "token" ? _("Jeton d'accès") : _("Mot de passe"); };
+      auth.addEventListener("change", draw);
+      draw();
+      return { data: () => ({ url: url.value, topic: topic.value, auth: auth.value, user: user.value, secret: key.value, priority: +priority.value }), body: [
+        row(field(_("Adresse du serveur"), url, _("Son adresse directe marche même si le reverse proxy est en panne.")), field(_("Sujet"), topic, _("Celui auquel votre téléphone est abonné."))),
+        row(field(_("Connexion"), auth), field(_("Priorité des pannes"), priority)), userRow, keyRow] };
+    },
+    mail() {
+      const known = MAILERS.find((x) => x[1] === m.host);
+      const maker = pick(known ? known[0] : "", [["", _("Autre serveur")], ...MAILERS.map(([name]) => [name, name])]);
+      const host = line(m.host, { placeholder: "smtp.exemple.fr", autocapitalize: "none" }), port = line(m.port, { inputmode: "numeric", maxlength: "5" });
+      const security = pick(m.security, [["tls", _("TLS (port 465)")], ["starttls", _("STARTTLS (port 587)")], ["none", _("Aucun")]]);
+      const user = line(m.user, { autocapitalize: "none" }), key = secret(m.secret), sender = line(m.sender, { inputmode: "email", autocapitalize: "none", placeholder: "moi@exemple.fr" }), to = line(m.to.join(", "), { inputmode: "email", autocapitalize: "none" });
+      const clear = h("p", { class: "avertissement" }, _("Sans chiffrement, le message et le mot de passe circulent en clair. À réserver à un serveur de votre réseau."));
+      const hint = h("small", {}), keyRow = field(_("Mot de passe"), key);
+      keyRow.append(hint);
+      const draw = () => { const x = MAILERS.find((y) => y[0] === maker.value); clear.hidden = security.value !== "none"; hint.textContent = x && x[4] ? _("{0} demande un « mot de passe d'application », à créer dans votre compte, réglages de sécurité.", x[0]) : ""; };
+      maker.addEventListener("change", () => { const x = MAILERS.find((y) => y[0] === maker.value); if (x) { host.value = x[1]; port.value = x[2]; security.value = x[3]; } draw(); });
+      security.addEventListener("change", () => { port.value = { tls: 465, starttls: 587, none: 25 }[security.value]; draw(); });
+      user.addEventListener("change", () => { if (!sender.value && user.value.includes("@")) sender.value = user.value; if (!to.value) to.value = sender.value; });
+      draw();
+      return { data: () => ({ host: host.value, port: port.value, security: security.value, user: user.value, secret: key.value, sender: sender.value, to: to.value }), body: [
+        row(field(_("Fournisseur"), maker), field(_("Serveur d'envoi (SMTP)"), host)), row(field(_("Chiffrement"), security), field(_("Port"), port)), clear,
+        row(field(_("Identifiant"), user, _("Souvent l'adresse e-mail complète. Vide si le serveur n'en demande pas.")), keyRow),
+        row(field(_("Expéditeur"), sender), field(_("Destinataires"), to, _("Séparés par des virgules.")))] };
+    },
+    webhook() {
+      const url = line(w.url, { inputmode: "url", placeholder: "http://192.168.1.11:5678/webhook/homenetwork" });
+      return { data: () => ({ url: url.value }), body: [
+        field(_("Adresse du webhook"), url, _("Dans n8n : nœud « Webhook », méthode POST, copiez « Production URL », puis activez le workflow. Préférez son adresse directe, qui marche même si le reverse proxy est en panne.")),
+        h("p", { class: "faible petit" }, _("Le message contient « title » et « message », prêts à être envoyés, et le détail dans « events »."))] };
+    },
+  };
+
+  const parts = Object.entries(forms).map(([id, make]) => {
+    const on = h("input", { type: "checkbox", checked: a.channels[id].on }), f = make();
+    const test = h("button", { class: "btn", type: "button", onclick: () => busy(test, _("Envoi…"), async () => { try { await api("alerts/test", { channel: id, settings: f.data() }); toast(_("Message d'essai envoyé.")); } catch (e) { showError(e, _("Essai refusé")); } }) }, _("Envoyer un essai"));
+    const inside = h("div", { class: "canal-corps" }, f.body, h("div", {}, test));
+    const draw = () => { inside.hidden = !on.checked; };
+    on.addEventListener("change", draw);
+    draw();
+    return { id, on, f, node: h("section", { class: "canal", "data-canal": id }, h("label", { class: "coche" }, on, h("span", {}, CHANNEL_TITLE[id]())), inside) };
+  });
+  const fresh = !Object.values(a.channels).some((c) => c.set);
+  const kinds = a.all.map(([id, label]) => { const c = h("input", { type: "checkbox", checked: fresh || a.kinds.includes(id) }); return { id, c, row: h("label", { class: "coche" }, c, h("span", {}, label)) }; });
+  return { nodes: [parts.map((p) => p.node), h("fieldset", { class: "cases" }, h("legend", {}, _("Me prévenir pour")), kinds.map((k) => k.row))],
+    save: () => api("alerts", { channels: Object.fromEntries(parts.map((p) => [p.id, { on: p.on.checked, ...p.f.data() }])), kinds: kinds.filter((k) => k.c.checked).map((k) => k.id) }) };
+}
+
+/** Alertes : ntfy, e-mail ou webhook. */
 function alertBox() {
-  const text = h("div", {}), box = h("section", { class: "maj" }, h("h2", { icon: "bell" }, _("Alertes")), text, h("div", { class: "outils" }, h("button", { class: "btn", onclick: () => form().catch(showError) }, _("Régler les alertes"))));
-  const draw = (a) => text.replaceChildren(...[h("p", {}, a.url ? (a.sent ? _("Envoyées à {0}, la dernière le {1}.", new URL(a.url).host, dateTime(a.sent)) : _("Envoyées à {0}.", new URL(a.url).host)) : _("HomeNetwork peut prévenir n8n, qui vous écrit où vous voulez : panne d'un service, nouvel appareil, dnsmasq arrêté.")),
-    a.waiting > 0 && h("p", { class: "avertissement" }, several(a.waiting, _("{0} message attend de partir."), _("{0} messages attendent de partir.")) + " " + a.error)].filter(Boolean));
+  const text = h("div", { class: "envois" }), box = h("section", { class: "maj" }, h("h2", { icon: "bell" }, _("Alertes")), text, h("div", { class: "outils" }, h("button", { class: "btn", onclick: () => form().catch(showError) }, _("Régler les alertes"))));
+  function draw(a) {
+    const used = Object.entries(a.channels).filter(([, c]) => c.on);
+    text.replaceChildren(...(used.length ? used.flatMap(([id, c]) => [
+      h("p", {}, h("strong", {}, CHANNEL_TITLE[id]()), " ", c.sent ? _("par {0}, dernier envoi le {1}.", c.server, dateTime(c.sent)) : _("par {0}.", c.server)),
+      c.error && h("p", { class: "avertissement" }, (c.waiting ? several(c.waiting, _("{0} message attend de partir."), _("{0} messages attendent de partir.")) + " " : "") + c.error)])
+      : [h("p", {}, _("HomeNetwork peut vous prévenir par ntfy, par e-mail ou par un webhook : panne d'un service, nouvel appareil, dnsmasq arrêté."))]).filter(Boolean),
+      ...(a.broken ? [h("p", { class: "erreur" }, a.broken)] : []));
+  }
   api("alerts").then(draw).catch(() => {});
 
   async function form() {
-    const a = await api("alerts");
-    const url = h("input", { value: a.url, autocomplete: "off", spellcheck: "false", inputmode: "url", placeholder: "http://192.168.1.11:5678/webhook/homenetwork" });
-    const kinds = a.all.map(([id, label]) => { const c = h("input", { type: "checkbox", checked: a.kinds.includes(id) }); return { id, c, row: h("label", { class: "coche" }, c, h("span", {}, label)) }; });
-    const test = h("button", { class: "btn gauche", type: "button", onclick: () => busy(test, _("Envoi…"), async () => { try { await api("alerts/test", { url: url.value }); toast(_("Message d'essai envoyé.")); } catch (e) { showError(e, _("Essai refusé")); } }) }, _("Envoyer un essai"));
-    formDialog({ title: _("Alertes"), action: _("Enregistrer"), extra: test, body: [
-      field(_("Adresse du webhook"), url, _("Dans n8n : nœud « Webhook », méthode POST, copiez « Production URL », puis activez le workflow. Préférez son adresse directe, qui marche même si le reverse proxy est en panne. Vide : aucune alerte.")),
-      h("fieldset", { class: "cases" }, h("legend", {}, _("Me prévenir pour")), kinds.map((k) => k.row)),
-      h("p", { class: "faible petit" }, _("Le message contient « title » et « message », prêts à être envoyés, et le détail dans « events ». Pour ne plus être prévenu d'un seul service : menu « Administration », « Personnaliser l'accueil », puis « Modifier » sur sa tuile."))],
-      save: async () => { draw(await api("alerts", { url: url.value, kinds: kinds.filter((k) => k.c.checked).map((k) => k.id) })); toast(_("Alertes enregistrées.")); } });
+    const f = alertFields(await api("alerts"));
+    formDialog({ title: _("Alertes"), action: _("Enregistrer"), body: [f.nodes,
+      h("p", { class: "faible petit" }, _("Pour ne plus être prévenu d'un seul service : menu « Administration », « Personnaliser l'accueil », puis « Modifier » sur sa tuile."))],
+      save: async () => { draw(await f.save()); toast(_("Alertes enregistrées.")); } });
   }
   return box;
 }

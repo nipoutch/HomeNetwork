@@ -22,6 +22,8 @@ from homenetwork.conf import ConfError  # noqa: E402
 from homenetwork.store import Store  # noqa: E402
 from homenetwork.update import _HttpsOnly, Updater, code_version, is_beta, version_tuple  # noqa: E402
 
+HERE = "8.9.0"                                     # la version en service pendant ces essais : une stable, même quand le dépôt est à une version d'essai
+
 
 def archive(version="9.0.0", extra="", member=None, api=True):
     buf = io.BytesIO()
@@ -92,13 +94,16 @@ def github():
 
 
 @pytest.fixture
-def up(tmp_path, github):
+def up(tmp_path, github, monkeypatch):
     """Installation complète dans tmp_path, pilotée par un faux systemctl qui lance le vrai programme."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     app = tmp_path / "opt"
     shutil.copytree(os.path.join(ROOT, "homenetwork"), app / "homenetwork", ignore=shutil.ignore_patterns("__pycache__"))
+    first = app / "homenetwork" / "__init__.py"
+    first.write_text(first.read_text().replace(VERSION, HERE))
+    monkeypatch.setattr("homenetwork.update.VERSION", HERE)
     unit = tmp_path / "homenetwork.service"
     unit.write_text("ancienne unité\n")
     (tmp_path / "dnsmasq.conf").write_text("")
@@ -193,7 +198,7 @@ def test_beta_and_back(up, monkeypatch, tmp_path):
     assert up.install() == "9.1.0-beta.1" and finish(up)["ok"] and "9.1.0-beta.1" in installed(up)
     as_version(monkeypatch, "9.1.0-beta.1")
     now = up.status()
-    assert now["beta"] and now["stable"]["version"] == VERSION and not now["previous"]       # pas de retour sans les données
+    assert now["beta"] and now["stable"]["version"] == HERE and not now["previous"]       # pas de retour sans les données
     with pytest.raises(ConfError, match="avec ses données"):
         up.rollback()
     assert os.stat(up.path("stable")).st_mode & 0o777 == 0o700
@@ -206,12 +211,12 @@ def test_beta_and_back(up, monkeypatch, tmp_path):
     up.hub.all.append("9.1.0-beta.2")
     assert up.install() == "9.1.0-beta.2" and finish(up)["ok"]
     as_version(monkeypatch, "9.1.0-beta.2")
-    assert up.status()["previous"] == "9.1.0-beta.1" and up.kept()["version"] == VERSION
-    assert up.back_to_stable() == VERSION
+    assert up.status()["previous"] == "9.1.0-beta.1" and up.kept()["version"] == HERE
+    assert up.back_to_stable() == HERE
     last = finish(up)
     assert last["ok"], last
-    as_version(monkeypatch, VERSION)
-    assert VERSION in installed(up) and up.unit.read_text() == "ancienne unité\n"
+    as_version(monkeypatch, HERE)
+    assert HERE in installed(up) and up.unit.read_text() == "ancienne unité\n"
     assert (state / "essai.json").read_text() == '{"avant": 1}' and not (state / "courriel.json").exists()
     assert os.listdir(state / "ssh-cles") == ["a"] and (state / "ssh-cles" / "a").stat().st_mode & 0o777 == 0o600
     assert (state / "versions" / "20270101").exists() and (state / "pending.json").exists()
@@ -226,7 +231,22 @@ def test_broken_beta_gives_the_data_back(up, tmp_path):
     up.choose("early")
     up.install()
     last = finish(up)
-    assert not last["ok"] and "a été remise." in last["error"] and VERSION in installed(up) and notes.read_text() == '{"avant": 1}'
+    assert not last["ok"] and "a été remise." in last["error"] and HERE in installed(up) and notes.read_text() == '{"avant": 1}'
+
+
+def test_broken_second_beta(up, monkeypatch, tmp_path):
+    """Entre deux versions d'essai aussi, et la stable gardée ne bouge pas."""
+    up.hub.all, up.hub.archive = ["9.1.0-beta.1"], archive("9.1.0-beta.1")
+    up.choose("early")
+    up.install()
+    assert finish(up)["ok"]
+    as_version(monkeypatch, "9.1.0-beta.1")
+    notes = tmp_path / "state" / "essai.json"
+    notes.write_text('{"beta": 1}')
+    up.hub.all, up.hub.archive = ["9.1.0-beta.2"], archive("9.1.0-beta.2", extra=f"    open({str(notes)!r}, 'w').write('abime')\n    raise RuntimeError('cassee')\n")
+    up.install()
+    last = finish(up)
+    assert not last["ok"] and "9.1.0-beta.1" in installed(up) and notes.read_text() == '{"beta": 1}' and up.kept()["version"] == HERE
 
 
 def test_next_stable_keeps_the_data(up, monkeypatch, tmp_path):
@@ -254,8 +274,8 @@ def test_back_from_the_keyboard(up, tmp_path):
     up.install()
     assert finish(up)["ok"]
     got = stable()
-    assert got.returncode == 0 and VERSION in got.stdout, got.stderr
-    assert VERSION in installed(up) and up.channel == "stable"
+    assert got.returncode == 0 and HERE in got.stdout, got.stderr
+    assert HERE in installed(up) and up.channel == "stable"
 
 
 def test_nothing_kept(up):
@@ -286,9 +306,9 @@ def test_install_then_rollback(up):
     last = finish(up)
     assert last["ok"], last
     assert '"9.0.0"' in installed(up) and "homenetwork serve" in up.unit.read_text()
-    assert code_version(up.path("previous")) == VERSION      # vu par la 9.0.0 : « Revenir à la… »
+    assert code_version(up.path("previous")) == HERE      # vu par la 9.0.0 : « Revenir à la… »
     up.rollback()
-    assert finish(up)["ok"] and VERSION in installed(up)
+    assert finish(up)["ok"] and HERE in installed(up)
     assert up.unit.read_text() == "ancienne unité\n"
 
 
@@ -298,7 +318,7 @@ def test_broken_version_is_reverted(up):
     up.install()
     last = finish(up)
     assert not last["ok"] and "a été remise." in last["error"] and "cassee" in last["log"]
-    assert VERSION in installed(up) and up.unit.read_text() == "ancienne unité\n"
+    assert HERE in installed(up) and up.unit.read_text() == "ancienne unité\n"
 
 
 def test_version_with_a_broken_api_is_reverted(up):
@@ -306,7 +326,7 @@ def test_version_with_a_broken_api_is_reverted(up):
     up.hub.archive = archive(api=False)
     up.install()
     last = finish(up)
-    assert not last["ok"] and "a été remise." in last["error"] and VERSION in installed(up)
+    assert not last["ok"] and "a été remise." in last["error"] and HERE in installed(up)
 
 
 def test_refused_archives(up):
@@ -316,10 +336,10 @@ def test_refused_archives(up):
         up.hub.archive = bad
         with pytest.raises(ConfError):
             up.install()
-    up.hub.version = VERSION
+    up.hub.version = HERE
     with pytest.raises(ConfError, match="déjà à jour"):
         up.install()
-    assert VERSION in installed(up) and not up.busy()
+    assert HERE in installed(up) and not up.busy()
 
 
 def test_renamed_repository(up):
