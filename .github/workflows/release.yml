@@ -1,11 +1,11 @@
-# Contrôle puis publie une version, quand VERSION (homenetwork/__init__.py) change sur main.
+# Contrôle puis publie une version, quand VERSION (homenetwork/__init__.py) change sur main (versions stables) ou sur early (versions d'essai, X.Y.Z-beta.N).
 # C'est cette Release que HomeNetwork propose ensuite dans « Service > Mise à jour ».
 #
 # GitHub ne fait que le nécessaire : outils/controles.py décide de ce qui est lancé, outils/CONTROLES.md dit pourquoi et combien ça coûte.
 name: release
 on:
   push:
-    branches: [main]
+    branches: [main, early]
   schedule:
     - cron: "23 4 * * 1"           # le lundi, et seulement s'il y a eu une version dans la semaine
   workflow_dispatch:
@@ -104,4 +104,5 @@ jobs:
         run: |
           version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' homenetwork/__init__.py)
           python3 outils/controles.py notes > /tmp/notes.md
-          gh release create "v$version" --target "$GITHUB_SHA" --title "HomeNetwork $version" --notes-file /tmp/notes.md
+          case $version in *-beta.*) set -- --prerelease --latest=false;; *) set -- --latest;; esac
+          gh release create "v$version" "$@" --target "$GITHUB_SHA" --title "HomeNetwork $version" --notes-file /tmp/notes.md

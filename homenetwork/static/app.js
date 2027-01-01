@@ -3310,24 +3310,47 @@ function packageBox() {
   return box;
 }
 
+const CHANNELS = [["stable", () => _("Stable")], ["early", () => _("Early adopter")]];
+
 function updateBox() {
   const box = h("section", { class: "maj" });
   let u;
   const load = async (path, data) => { u = await api("update" + path, data); draw(); refreshState().catch(() => {}); };
 
   function draw() {
-    const l = u.latest, fresh = u.available;
+    const l = u.latest, fresh = u.available, waiting = u.beta && u.channel === "stable";
     const look = h("button", { class: fresh ? "btn" : "btn fort", onclick: () => busy(look, _("Recherche…"), () => load("/check", {}).catch((e) => showError(e, _("Recherche impossible")))) }, _("Rechercher une mise à jour"));
     const last = u.last;
     box.replaceChildren(...[h("h2", { icon: "circle-arrow-up" }, _("Mise à jour de HomeNetwork")),
       h("p", {}, _("Version {0} installée.", u.version) + " ", fresh ? h("strong", {}, _("La version {0} est disponible.", fresh))
-        : l ? _("C'est la plus récente (vérifié le {0}).", dateTime(l.checked)) : ""),
+        : l ? (waiting ? _("La prochaine version stable la remplacera (vérifié le {0}).", dateTime(l.checked)) : _("C'est la plus récente (vérifié le {0}).", dateTime(l.checked))) : "",
+        u.beta && h("span", { class: "marque attente" }, _("version d'essai"))),
       fresh && l.notes && h("div", { class: "notes" }, ownNotes(l.notes)),
       last && !last.ok && h("details", { class: "erreur", open: true }, h("summary", {}, _("Passage à la {0} échoué le {1}", last.to, dateTime(last.time))),
         h("p", {}, last.error), last.log && h("pre", { class: "petit" }, last.log)),
       h("div", { class: "outils" },
         fresh && h("button", { class: "btn fort", onclick: () => ask("install", fresh) }, _("Installer la {0}", fresh)), look,
-        u.previous && h("button", { class: "lien", onclick: () => ask("rollback", u.previous) }, _("Revenir à la {0}", u.previous)))].filter(Boolean));
+        u.previous && h("button", { class: "lien", onclick: () => ask("rollback", u.previous) }, _("Revenir à la {0}", u.previous)),
+        u.stable && h("button", { class: "lien", onclick: leave }, _("Revenir à la stable {0}", u.stable.version))),
+      h("h3", { id: "canal" }, _("Versions proposées")),
+      h("div", { class: "choix", role: "group", "aria-labelledby": "canal" }, CHANNELS.map(([id, name]) => h("button", { "aria-pressed": String(u.channel === id), onclick: () => u.channel !== id && choose(id) }, name()))),
+      h("p", { class: "faible petit" }, u.channel === "early" ? _("Early adopter : les nouveautés en avant-première, dans des versions d'essai, et les versions stables dès qu'elles sortent.")
+        : _("Stable : seulement les versions terminées."))].filter(Boolean));
+  }
+
+  /** Changer de canal n'installe rien. Seul le passage aux versions d'essai demande confirmation. */
+  function choose(id) {
+    const go = () => load("/channel", { channel: id });
+    if (id === "stable") { go().catch(showError); return; }
+    confirmDialog({ title: _("Recevoir les versions d'essai ?"), danger: false, action: _("Devenir early adopter"), working: _("Recherche…"), run: go,
+      text: _("Elles sont testées, mais peuvent encore avoir des défauts. Rien ne s'installe sans votre accord, et vos données sont gardées avant la première : vous pourrez revenir à la version stable.") });
+  }
+
+  /** Retour à la stable quittée pour les versions d'essai, avec ses données. */
+  function leave() {
+    confirmDialog({ title: _("Revenir à la version stable {0} ?", u.stable.version), action: _("Revenir et redémarrer"), working: _("Préparation…"),
+      text: _("HomeNetwork retrouve ses données du {0} : tout ce qui a été réglé depuis dans l'interface est perdu, comptes et mots de passe compris. La configuration de dnsmasq, ses baux et son historique ne changent pas. Pour ne rien perdre, choisissez plutôt « Stable » et attendez la prochaine version.", dateTime(u.stable.time)),
+      run: async () => { const before = u.last ? u.last.time : 0, version = u.stable.version; await api("update/stable", {}); wait(version, before); } });
   }
 
   function ask(action, version) {

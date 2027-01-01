@@ -210,6 +210,7 @@ def test_password_asked_again(app, clock):
     for rule in PROOF:
         assert asks(rule[5:].replace("<name>", "invite")), rule
     assert app.users.get("invite") and all(asks("ssh/" + a) for a in ("save", "login", "key", "install", "forget"))
+    assert asks("update/stable") and not asks("update/x") and not asks("update/channel")      # le retour à la stable remet les anciens mots de passe
     assert not asks("service/x") and not asks("ssh/x")                 # le reste ne change pas
     assert "incorrect" in c.post("/api/me/confirm", json={"password": "faux"}, headers=HEAD).json["error"]
     assert asks("users", new)

@@ -1,5 +1,6 @@
 """Ligne de commande : « serve » lance l'interface, « passwd [compte] » définit un mot de passe, « otp-reset [compte] » retire la double authentification.
 
+« stable » quitte une version d'essai pour la stable d'avant, avec ses données (voir update.py).
 « export dossier » écrit un export complet, « import fichier » le met en place sur cette machine (voir backup.py).
 """
 from __future__ import annotations
@@ -17,7 +18,7 @@ from .backup import Import, export, resume
 from .conf import ConfError
 from .store import CONFIG, DEFAULTS, NAME, Store
 from .system import interface
-from .update import write_private
+from .update import Updater, write_private
 from .users import Users
 from .look import Look
 from .lang import T, log
@@ -104,7 +105,7 @@ def daily(app) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(prog=NAME, description=T("HomeNetwork, interface web pour dnsmasq"))
-    p.add_argument("command", choices=["serve", "passwd", "otp-reset", "export", "import"])
+    p.add_argument("command", choices=["serve", "passwd", "otp-reset", "export", "import", "stable"])
     p.add_argument("target", nargs="?", default="", help=T("compte visé par passwd ou otp-reset (admin par défaut), dossier de l'export, ou fichier à importer"))
     p.add_argument("--yes", "--oui", dest="oui", action="store_true", help=T("import : ne rien demander"))
     p.add_argument("--keep-address", "--garder-adresse", dest="garder_adresse", action="store_true", help=T("import : cette machine garde son adresse, la configuration y est adaptée"))
@@ -118,6 +119,20 @@ def main() -> None:
             sys.exit(bring(args.target, settings, args.config, args.garder_adresse, args.oui))
         except (ConfError, OSError) as e:
             sys.exit(T("Erreur : {0}", e))
+
+    if args.command == "stable":
+        updater = Updater(Store(settings).s)
+        try:
+            version = updater.back_to_stable()
+        except (ConfError, OSError) as e:
+            sys.exit(T("Erreur : {0}", e))
+        while updater.busy():
+            time.sleep(0.3)
+        last = updater.status()["last"] or {}
+        if last.get("time", 0) < updater.started or not last["ok"]:
+            sys.exit(T("Erreur : {0}", last.get("error") or T("pas de réponse du programme de mise à jour")))
+        print(T("HomeNetwork {0} est remis, avec ses données d'alors.", version))
+        return
 
     if args.command == "export":
         phrase = phrase_from(T("Phrase de passe de l'export : "))

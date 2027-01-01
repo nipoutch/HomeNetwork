@@ -33,6 +33,8 @@ language, then offers a simple or an advanced mode; every step can be skipped. T
 From the interface: “Service” page, “HomeNetwork update”. A new version is looked for once a day and is only installed if you ask. If it does not start, the old one is
 restored automatically. By hand: run the installation command again. Details: [Updating](INSTALLATION.md#updating).
 
+In the same place, “Early adopter” also offers the beta versions, with new features ahead of time. Your data is saved before the first one, so that you can go back to the stable version.
+
 **dnsmasq itself**: “Service” page, “dnsmasq version”. Once a day, HomeNetwork runs `apt-get update` and checks whether the system's repositories have a newer package. If
 so, it downloads it apart and has it read the configuration in use. “Update dnsmasq” downloads everything, runs that trial again, then installs: DNS and DHCP stop for a
 few seconds. Configuration files are not replaced. If dnsmasq does not come back, the old package is restored, provided the repositories still have it. Debian fixes

@@ -130,6 +130,15 @@ l'ancienne est remise toute seule. Ensuite, « Revenir à la… » permet de rep
 
     curl -fsSL https://raw.githubusercontent.com/nipoutch/HomeNetwork/main/installer.sh | bash
 
+**Versions d'essai.** « Versions proposées », au même endroit : « Stable » (par défaut) ou « Early adopter », qui propose aussi les versions d'essai, comme `2.10.0-beta.1`. Changer
+de choix n'installe rien. Pour quitter les versions d'essai :
+
+- sans rien perdre : choisissez « Stable ». La version d'essai reste en place jusqu'à la prochaine version stable ;
+- tout de suite : « Revenir à la stable… ». HomeNetwork retrouve sa version stable et ses données d'avant la première version d'essai. Ce qui a été réglé depuis dans l'interface est
+  perdu, comptes compris ; la configuration de dnsmasq et ses baux ne changent pas. Si l'interface ne s'ouvre plus, en root :
+
+      homenetwork stable
+
 **Le système et dnsmasq.** Debian se met à jour comme d'habitude, avec `apt update && apt upgrade`. dnsmasq se met aussi à jour depuis la page **Service**, qui essaie
 d'abord votre configuration avec la nouvelle version.
 

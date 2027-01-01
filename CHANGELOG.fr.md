@@ -2,6 +2,13 @@
 
 [English](CHANGELOG.md) | **Français**
 
+## 2.9.0
+- Page Service, « Versions proposées » : « Stable », ou « Early adopter » pour recevoir aussi les versions d'essai. Rien ne change pour qui n'y touche pas.
+- Avant la première version d'essai, HomeNetwork garde sa version stable et ses données. « Revenir à la stable », ou `homenetwork stable` au clavier, remet les deux. La configuration de dnsmasq n'est pas touchée.
+- Une version d'essai qui ne démarre pas est retirée toute seule, et les données d'avant sont remises.
+- `install.sh` refuse de remplacer une version d'essai par une version plus ancienne, et dit comment faire.
+- Interne : tout ce qui est demandé à systemd est réuni dans `system.py`.
+
 ## 2.8.2
 - « À propos » liste les dépendances, avec les versions en place, leur licence et un lien.
 - `static/licences.txt` rassemble les textes de licence des fichiers livrés avec HomeNetwork. Les mentions des icônes Feather et de la police Atkinson Hyperlegible Mono étaient incomplètes.

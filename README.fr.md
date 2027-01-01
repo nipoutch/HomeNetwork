@@ -33,6 +33,8 @@ Puis ouvrir `http://ADRESSE-IP:8053` et se connecter avec le compte `admin`, don
 Depuis l'interface : page « Service », « Mise à jour de HomeNetwork ». Une nouvelle version est cherchée une fois par jour et ne s'installe que si vous le
 demandez. Si elle ne démarre pas, l'ancienne est remise automatiquement. À la main : relancer la commande d'installation. Détails : [Mettre à jour](INSTALLATION.fr.md#mettre-à-jour).
 
+Au même endroit, « Early adopter » propose aussi les versions d'essai, avec les nouveautés en avance. Vos données sont gardées avant la première, pour pouvoir revenir à la version stable.
+
 **dnsmasq lui-même** : page « Service », « Version de dnsmasq ». Une fois par jour, HomeNetwork lance `apt-get update` et regarde si les dépôts du système ont un
 paquet plus récent. Si oui, il le télécharge à part et lui fait lire la configuration en service. « Mettre à jour dnsmasq » télécharge tout, refait cet essai,
 puis installe : le DNS et le DHCP s'arrêtent quelques secondes. Les fichiers de configuration ne sont pas remplacés. Si dnsmasq ne repart pas, l'ancien paquet

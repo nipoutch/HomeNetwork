@@ -9,8 +9,8 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 NOTHING = {"debian": [], "installation": False, "navigateur": False, "publier": False}
 
 
-def plan(event="push", main=True, released=False, installer=False, recent=True, everything=False):
-    return decide(event, main, released, installer, recent, everything)
+def plan(event="push", home=True, released=False, installer=False, recent=True, everything=False):
+    return decide(event, home, released, installer, recent, everything)
 
 
 def test_only_what_is_needed():
@@ -19,7 +19,8 @@ def test_only_what_is_needed():
     full = {"debian": ["12", "13"], "installation": True, "navigateur": True}
     assert plan(installer=True) == {**full, "publier": True}
     assert plan("workflow_dispatch", released=True, everything=True) == {**full, "publier": False}                # jamais publiée deux fois
-    assert not plan("workflow_dispatch", main=False)["publier"]                                                   # une branche d'essai ne publie pas
+    assert not plan("workflow_dispatch", home=False)["publier"]                                                   # une branche d'essai ne publie pas
+    assert plan(home=False) == NOTHING                                                                            # une stable qui attend sur early : contrôlée en arrivant sur main
     assert plan("schedule") == plan("schedule", released=True) == {"debian": ["13"], "installation": True, "navigateur": False, "publier": False}
     assert plan("schedule", recent=False) == NOTHING
 

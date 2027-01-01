@@ -260,7 +260,8 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         g.user = user
         if user["role"] != "admin" and (rule.startswith(ADMIN_ONLY) or request.method != "GET" and rule not in READER_POSTS):
             return jsonify(error=T("Votre compte est en lecture seule.")), 403
-        if request.method != "GET" and (rule in PROOF or request.endpoint == "ssh_change" and request.view_args["action"] in PROOF_SSH or rule == "/api/me/password" and user["otp"]) and not sure():
+        if request.method != "GET" and (rule in PROOF or request.endpoint == "ssh_change" and request.view_args["action"] in PROOF_SSH or rule == "/api/me/password" and user["otp"]
+                                            or request.endpoint == "update_run" and request.view_args["action"] == "stable") and not sure():
             raise NeedProof(T("Confirmez que c'est bien vous."))
         # HomeNetwork va redémarrer : on ne commence pas une écriture qui serait coupée en route.
         if request.method != "GET" and updater.busy():
@@ -1521,12 +1522,18 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         updater.check()
         return jsonify(updater.status())
 
+    @app.route("/api/update/channel", methods=["POST"])
+    def update_channel():
+        updater.choose(body().get("channel"))
+        return jsonify(updater.status())
+
     @app.route("/api/update/<action>", methods=["POST"])
     def update_run(action):
-        if action not in ("install", "rollback"):
+        run = {"install": updater.install, "rollback": updater.rollback, "stable": updater.back_to_stable}.get(action)
+        if not run:
             raise ConfError(T("Action inconnue."))
         with store.lock:                     # attend la fin d'une application en cours
-            return jsonify(version=updater.install() if action == "install" else updater.rollback())
+            return jsonify(version=run())
 
     # -- historique ---------------------------------------------------------------
 

@@ -35,6 +35,16 @@ if systemctl is-active --quiet isc-dhcp-server 2>/dev/null; then
   echo "Warning: isc-dhcp-server is still running here. dnsmasq cannot serve DHCP until it is stopped."
 fi
 
+# A beta may have changed the format of the data: an older version is not put over it by accident.
+if [ -z "${HOMENETWORK_OLDER:-}" ] && [ -e /opt/homenetwork/homenetwork/__init__.py ]; then
+  older=$(/usr/bin/python3 -B -c '
+import re
+from homenetwork.update import is_beta, version_tuple
+here, new = (re.search(r"^VERSION = \"(.+)\"", open(p).read(), re.M)[1] for p in ("/opt/homenetwork/homenetwork/__init__.py", "homenetwork/__init__.py"))
+if is_beta(here) and version_tuple(new) < version_tuple(here): print(here, "is installed here, and it is newer than", new)') || older=""
+  [ -z "$older" ] || die "$older. To leave the beta: homenetwork stable"
+fi
+
 # Safety copy of the original configuration, only once.
 install -d -m 700 /var/lib/homenetwork /etc/homenetwork
 backup=/var/lib/homenetwork/configuration-origine.tar.gz

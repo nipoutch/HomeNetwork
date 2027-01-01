@@ -1812,3 +1812,46 @@ def test_every_theme_is_readable(web):
             seen.add(page.evaluate("getComputedStyle(document.querySelector('main .btn.fort')).backgroundColor"))
             photo(page, f"theme-{color}-{theme}")
     assert len(seen) == 2 * len(look.COLORS)
+
+
+def test_update_channel(web, monkeypatch):
+    """Choix du canal, puis retour à la version stable, sur ordinateur et au téléphone."""
+    u, did = web.app.updater, []
+    now = {"version": "9.0.0", "beta": False, "channel": "stable", "stable": None, "repo": "r", "latest": {"version": "9.0.0", "checked": 1798651000, "notes": ""},
+           "available": "", "previous": "", "last": None, "busy": False}
+
+    def choose(channel):
+        did.append(channel)
+        now.update(channel=channel, available="9.1.0-beta.1" if channel == "early" else "", latest={"version": "9.1.0-beta.1", "checked": 1798651000, "notes": "- New\n\n### Français\n\n- Nouveau"})
+    monkeypatch.setattr(u, "status", lambda: dict(now))
+    monkeypatch.setattr(u, "choose", choose)
+    monkeypatch.setattr(u, "back_to_stable", lambda: did.append("retour") or "9.0.0")
+    page = web.page("admin")
+    page.goto(web.url + "#service")
+    box = page.locator(".maj:has-text('Mise à jour de HomeNetwork')")
+    box.locator(".choix [aria-pressed=true]:has-text('Stable')").wait_for()
+    box.locator("text=Early adopter").first.click()
+    page.click("dialog >> text=Annuler")
+    assert not did
+    box.locator(".choix >> text=Early adopter").click()
+    page.click("dialog >> text=Devenir early adopter")
+    box.locator("text=La version 9.1.0-beta.1 est disponible").wait_for()
+    assert did == ["early"] and box.locator(".choix [aria-pressed=true]").inner_text() == "Early adopter"
+    photo(page, "canal-early")
+    now.update(version="9.1.0-beta.1", beta=True, available="", stable={"version": "9.0.0", "time": 1798651000})
+    page.reload()
+    box.locator("text=version d'essai").first.wait_for()
+    box.locator(".choix >> text=Stable").click()                                            # sans question : rien n'est installé ni perdu
+    box.locator("text=La prochaine version stable la remplacera").wait_for()
+    box.locator("text=Revenir à la stable 9.0.0").click()
+    page.wait_for_selector("dialog >> text=comptes et mots de passe compris")
+    photo(page, "canal-retour")
+    page.click("dialog >> text=Revenir et redémarrer")
+    page.wait_for_selector("dialog >> text=Passage à la version 9.0.0")
+    assert did == ["early", "stable", "retour"]
+    small = web.page("admin", viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    small.goto(web.url + "#service")
+    small.locator(".maj .choix").wait_for()
+    assert small.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    small.locator(".maj .choix").scroll_into_view_if_needed()
+    photo(small, "canal-telephone")

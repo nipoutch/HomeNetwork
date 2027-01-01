@@ -2,6 +2,13 @@
 
 **English** | [Français](CHANGELOG.fr.md)
 
+## 2.9.0
+- Service page, “Versions offered”: “Stable”, or “Early adopter” to also receive the beta versions. Nothing changes for those who leave it alone.
+- Before the first beta, HomeNetwork keeps its stable version and its data. “Go back to stable”, or `homenetwork stable` from the keyboard, restores both. The dnsmasq configuration is not touched.
+- A beta that does not start is removed by itself, and the previous data is put back.
+- `install.sh` refuses to replace a beta with an older version, and says what to do.
+- Internal: everything asked of systemd is gathered in `system.py`.
+
 ## 2.8.2
 - “About” lists the dependencies, with the versions in place, their licences and links.
 - `static/licences.txt` gathers the licence texts of the files shipped with HomeNetwork. The notices of the Feather icons and of the Atkinson Hyperlegible Mono font were incomplete.

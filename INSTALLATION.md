@@ -129,6 +129,15 @@ to the previous version.
 
     curl -fsSL https://raw.githubusercontent.com/nipoutch/HomeNetwork/main/installer.sh | bash
 
+**Beta versions.** “Versions offered”, in the same place: “Stable” (the default) or “Early adopter”, which also offers the beta versions, such as `2.10.0-beta.1`. Changing this
+setting installs nothing. To leave the beta versions:
+
+- without losing anything: choose “Stable”. The beta stays in place until the next stable version;
+- at once: “Go back to stable…”. HomeNetwork returns to its stable version and to its data from before the first beta. Whatever was set in the interface since then is lost,
+  accounts included; the dnsmasq configuration and its leases do not change. If the interface no longer opens, as root:
+
+      homenetwork stable
+
 **The system and dnsmasq.** Debian is updated as usual, with `apt update && apt upgrade`. dnsmasq can also be updated from the **Service** page, which first tries your
 configuration with the new version.
 

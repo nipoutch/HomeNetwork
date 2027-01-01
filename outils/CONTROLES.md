@@ -8,13 +8,23 @@ d'envoyer.
 | Quand | Ce que GitHub lance |
 |---|---|
 | Envoi sur `main` sans nouvelle `VERSION` | Rien, à part la décision |
-| Nouvelle version | Tests sous Debian 12 et navigateur, puis publication |
+| Nouvelle version, stable sur `main` ou d'essai sur `early` | Tests sous Debian 12 et navigateur, puis publication |
 | Nouvelle version qui touche à l'installation, à la mise à jour ou à l'export, et toute première version | Tout : Debian 12 et 13, installation sur machine vide, navigateur |
 | Le lundi, s'il y a eu une version dans la semaine | Debian 13 et installation sur machine vide |
 | À la main (« Run workflow », case « Tout contrôler ») | Tout |
 
 La décision est prise par `outils/controles.py` (la liste des fichiers d'installation y est, `INSTALLATION`), et vérifiée par `tests/test_controles.py`.
 Une version n'est jamais publiée sans les tests Debian 12 et le navigateur.
+
+## Deux branches
+
+- `main` : les versions stables. On n'y fusionne `early` que sur décision du propriétaire du dépôt.
+- `early` : les nouveautés, publiées en versions d'essai, `X.Y.Z-beta.N` où `X.Y.Z` est la prochaine stable. La Release est une « pre-release », que le canal stable ne voit pas.
+
+Pour passer une série de bêtas en stable : sur `early`, mettre `VERSION` à `X.Y.Z` et une section `## X.Y.Z` dans les deux journaux, qui reprend celles des bêtas ; fusionner
+dans `main`. Une correction urgente se fait sur `main`, puis `main` est fusionnée dans `early`. Après chaque stable, `early` repart de `main`.
+
+Une bêta ne change pas le format des fichiers de `STAY` (`update.py`) : le retour à la stable ne les remet pas.
 
 ## Avant d'envoyer
 

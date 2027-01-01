@@ -10,6 +10,10 @@
 Ne sont remplacés que le code (/opt/homenetwork/homenetwork) et l'unité systemd qu'il contient. Comptes, réglages,
 historique et configuration de dnsmasq ne sont jamais touchés. Le service dnsmasq non plus.
 
+Deux canaux, au choix de chaque serveur : « stable » (les Releases de la branche main) et « early » (les versions d'essai de la branche early,
+comme 2.10.0-beta.1, et les stables plus récentes). Une version d'essai peut changer le format des données, qu'une stable ne saurait plus
+lire. En quittant une stable pour une version d'essai, son code et ses données sont donc gardés dans « stable » : y revenir remet les deux.
+
 Le code installé tourne en root : le certificat HTTPS est toujours vérifié, et le dépôt ne
 se change que dans /etc/homenetwork/config.json, pas depuis l'interface.
 """
@@ -36,14 +40,23 @@ from .lang import T, current, set_default
 MAX_ARCHIVE = 30 * 1024 * 1024
 DAY = 86400
 UNIT = "systemd.service"     # l'unité systemd, rangée avec le code
+CHANNELS = ("stable", "early")
+# Ce qu'un retour à la stable laisse en place : l'historique de dnsmasq, qui suit ses fichiers, et ce qui tient à la machine ou au moment.
+# Une version d'essai ne doit donc pas changer le format de ces fichiers-là.
+STAY = {"update", "versions", "pending.json", "secret", "sessions.json", "running.json", "import", "reprise.json", "adresse.json"}
 
 
 def version_tuple(text: str) -> tuple[int, ...]:
-    m = re.fullmatch(r"[vV]?(\d+(?:\.\d+){1,3})", str(text or "").strip())
+    """Pour comparer : 2.9.0 < 2.10.0-beta.1 < 2.10.0-beta.2 < 2.10.0. Vide si ce n'est pas un numéro de version."""
+    m = re.fullmatch(r"[vV]?(\d+(?:\.\d+){1,3})(?:-beta\.(\d+))?", str(text or "").strip())
     if not m:
         return ()
     parts = [int(x) for x in m.group(1).split(".")]
-    return tuple(parts + [0] * (4 - len(parts)))
+    return tuple(parts + [0] * (4 - len(parts)) + ([0, int(m.group(2))] if m.group(2) else [1, 0]))
+
+
+def is_beta(version: str) -> bool:
+    return version_tuple(version)[4:5] == (0,)
 
 
 def read_json(path: str) -> dict | None:
@@ -96,6 +109,33 @@ class Updater:
     def path(self, *parts: str) -> str:
         return os.path.join(self.dir, *parts)
 
+    # -- canal ------------------------------------------------------------------
+
+    @property
+    def channel(self) -> str:
+        found = (read_json(self.path("channel.json")) or {}).get("channel")
+        return found if found in CHANNELS else "stable"
+
+    def choose(self, channel: str) -> None:
+        """Change de canal. Rien n'est installé : seules les versions proposées changent."""
+        if channel not in CHANNELS:
+            raise ConfError(T("Ce canal n'existe pas."))
+        with self.lock:
+            if self.busy():
+                raise ConfError(T("Une mise à jour est déjà en cours."))
+            write_private(self.path("channel.json"), json.dumps({"channel": channel}))
+            if os.path.exists(self.path("latest.json")):      # elle venait de l'autre canal
+                os.unlink(self.path("latest.json"))
+        try:
+            self.check()
+        except (ConfError, ValueError):
+            pass                           # GitHub ne répond pas : le choix est gardé, la recherche se refera
+
+    def kept(self) -> dict | None:
+        """La version stable quittée pour une version d'essai : {"version", "time"}."""
+        found = read_json(self.path("stable", "info.json")) if is_beta(VERSION) else None
+        return found if found and code_version(self.path("stable")) == found.get("version") else None
+
     # -- GitHub ----------------------------------------------------------------
 
     def _get(self, path: str, limit: int) -> bytes:
@@ -119,9 +159,16 @@ class Updater:
 
     def check(self) -> dict:
         self.tried = time.time()
-        rel = json.loads(self._get("releases/latest", 2_000_000))
+        channel = self.channel
+        if channel == "early":             # la plus récente des deux canaux : une stable remplace les versions d'essai qui l'ont préparée
+            rows = [r for r in json.loads(self._get("releases?per_page=30", 10_000_000)) if not r.get("draft") and version_tuple(r.get("tag_name"))]
+            if not rows:
+                raise ConfError(T("Aucune version trouvée sur GitHub."))
+            rel = max(rows, key=lambda r: version_tuple(r["tag_name"]))
+        else:                              # GitHub en écarte les versions d'essai
+            rel = json.loads(self._get("releases/latest", 2_000_000))
         tag = str(rel.get("tag_name") or "")
-        if not version_tuple(tag):
+        if not version_tuple(tag) or channel == "stable" and is_beta(tag):
             raise ConfError(T("L'étiquette de la dernière Release (« {0} ») n'est pas un numéro de version.", tag))
         info = {"version": tag.lstrip("vV"), "tag": tag, "date": rel.get("published_at"),
                 "notes": str(rel.get("body") or "")[:20000], "checked": time.time()}
@@ -149,9 +196,9 @@ class Updater:
 
     def status(self) -> dict:
         previous = code_version(self.path("previous"))
-        if version_tuple(previous) >= version_tuple(VERSION):
-            previous = ""                  # après un retour en arrière, il n'y a plus rien à défaire
-        return {"version": VERSION, "repo": self.s["repo"], "latest": read_json(self.path("latest.json")),
+        if version_tuple(previous) >= version_tuple(VERSION) or is_beta(VERSION) and not is_beta(previous):
+            previous = ""                  # après un retour en arrière, il n'y a plus rien à défaire ; vers une stable, c'est « kept », avec ses données
+        return {"version": VERSION, "beta": is_beta(VERSION), "channel": self.channel, "stable": self.kept(), "repo": self.s["repo"], "latest": read_json(self.path("latest.json")),
                 "available": self.available(),
                 "previous": previous, "last": read_json(self.path("last.json")),
                 "busy": self.busy()}
@@ -225,11 +272,25 @@ class Updater:
             version = code_version(self.path("previous"))
             if not version:
                 raise ConfError(T("Il n'y a pas de version précédente gardée."))
+            if is_beta(VERSION) and not is_beta(version):
+                raise ConfError(T("Cette version stable se remet avec ses données : « Revenir à la version stable »."))
             self._dry_run(self.path("previous"))
             self._launch("previous", version)
             return version
 
-    def _launch(self, source: str, version: str) -> None:
+    def back_to_stable(self) -> str:
+        """Remet la stable quittée pour les versions d'essai, avec ses données d'alors, et repasse sur son canal."""
+        with self.lock:
+            if self.busy():
+                raise ConfError(T("Une mise à jour est déjà en cours."))
+            found = self.kept()
+            if not found:
+                raise ConfError(T("Il n'y a pas de version stable gardée."))
+            self._dry_run(self.path("stable"))
+            self._launch("stable", found["version"], back=True)
+            return found["version"]
+
+    def _launch(self, source: str, version: str, back: bool = False) -> None:
         # Le remplaçant tourne depuis sa propre copie : il ne scie pas la branche où il est assis.
         runner = self.path("runner")
         shutil.rmtree(runner, ignore_errors=True)
@@ -237,7 +298,7 @@ class Updater:
                         ignore=lambda folder, names: [n for n in names if n == "__pycache__" or os.path.basename(folder) == "static" and n != "lang"])          # les textes, sans la page
         job = {k: self.s[k] for k in ("app_dir", "unit_file", "app_service", "systemctl", "journalctl", "listen", "port",
                                       "state_dir")}
-        job.update(source=self.path(source), version=version, old=VERSION, lang=current())
+        job.update(source=self.path(source), version=version, old=VERSION, lang=current(), back=back, keep=is_beta(version) and not is_beta(VERSION))
         write_private(self.path("job.json"), json.dumps(job))
         self.started = time.time()
         code, out = detached(self.s, f"{self.s['app_service']}-update", runner, sys.executable, "-B", "-m", f"{NAME}.update", self.path("job.json"))
@@ -276,12 +337,36 @@ def _answers(job: dict, version: str, since: float, timeout: float) -> bool:
     return False
 
 
+def copy_data(state: str, folder: str) -> None:
+    """Copie les données de HomeNetwork, sauf celles de STAY."""
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder, mode=0o700)
+    for name in os.listdir(state):
+        if name in STAY or name.endswith(".tmp"):
+            continue
+        full, target = os.path.join(state, name), os.path.join(folder, name)
+        if os.path.isdir(full) and not os.path.islink(full):
+            shutil.copytree(full, target, symlinks=True)
+        else:
+            shutil.copy2(full, target, follow_symlinks=False)
+
+
+def put_data(folder: str, state: str) -> None:
+    """Remet des données gardées par copy_data, et retire celles que la version stable ne connaît pas."""
+    for name in os.listdir(state):
+        if name not in STAY:
+            full = os.path.join(state, name)
+            shutil.rmtree(full) if os.path.isdir(full) and not os.path.islink(full) else os.unlink(full)
+    shutil.copytree(folder, state, symlinks=True, dirs_exist_ok=True)
+
+
 def apply_job(path: str, timeout: float = 25) -> bool:
     job = read_json(path)
     set_default(job.get("lang", ""))
     update_dir = os.path.dirname(path)
     code, unit = os.path.join(job["app_dir"], NAME), job["unit_file"]
     old, service = os.path.join(update_dir, "replaced"), interface(job)
+    stable, state, saved = os.path.join(update_dir, "stable"), job["state_dir"], ""      # saved : données à remettre si la nouvelle version échoue
 
     def put(folder: str) -> None:
         fresh = code + ".new"
@@ -304,6 +389,20 @@ def apply_job(path: str, timeout: float = 25) -> bool:
     shutil.copytree(code, os.path.join(old, NAME), ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copyfile(unit, os.path.join(old, f"{NAME}.service"))
     try:
+        if job["keep"] or job["back"]:
+            service.stop()                 # personne n'écrit pendant la copie
+            copy_data(state, os.path.join(old, "data"))
+            saved = os.path.join(old, "data")
+        if job["keep"]:
+            fresh = stable + ".new"        # complet, ou absent
+            shutil.rmtree(fresh, ignore_errors=True)
+            shutil.copytree(old, fresh, symlinks=True)
+            os.chmod(fresh, 0o700)
+            write_private(os.path.join(fresh, "info.json"), json.dumps({"version": job["old"], "time": start}))
+            shutil.rmtree(stable, ignore_errors=True)
+            os.rename(fresh, stable)
+        if job["back"]:
+            put_data(os.path.join(job["source"], "data"), state)
         put(job["source"])
         restart()
         if not _answers(job, job["version"], start, timeout):
@@ -313,6 +412,9 @@ def apply_job(path: str, timeout: float = 25) -> bool:
     log = ""
     if error:
         log = service.journal(30, dates=False)
+        if saved:                          # elle a pu les changer avant d'échouer
+            service.stop()
+            put_data(saved, state)
         again = time.time()
         put(old)
         restart()
@@ -321,6 +423,12 @@ def apply_job(path: str, timeout: float = 25) -> bool:
         previous = os.path.join(update_dir, "previous")
         shutil.rmtree(previous, ignore_errors=True)
         os.rename(old, previous)
+        if not is_beta(job["version"]):    # de retour sur une stable : rien à garder
+            shutil.rmtree(stable, ignore_errors=True)
+        if job["back"]:
+            write_private(os.path.join(update_dir, "channel.json"), json.dumps({"channel": "stable"}))
+            if os.path.exists(seen := os.path.join(update_dir, "latest.json")):
+                os.unlink(seen)
     write_private(os.path.join(update_dir, "last.json"), json.dumps(
         {"time": time.time(), "ok": not error, "from": job["old"], "to": job["version"], "error": error, "log": log}))
     for name in ("ready", "replaced"):
