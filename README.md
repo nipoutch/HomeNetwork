@@ -144,9 +144,19 @@ The test opens a TCP connection from this server and closes it, as often as the 
 a firewall). UDP is not tested: an open UDP port usually says nothing. 50 ports per address, 1000 in all. Ports are tied to the IP address: for a machine on a dynamic lease,
 fix its address first.
 
-## Alerts
+## Notifications
 
-Service page, “Set up alerts”. Three channels, to be used alone or together; each one can be tried before it is saved, and a failure of one does not hold the others.
+“Administration” menu, “Notifications”. The page follows three questions:
+
+- **How**: three channels, to be used alone or together. Each one can be tried before it is saved, and a failure of one does not hold the others. Its switch cuts everything sent
+  through it, without losing its settings;
+- **About what**: a table, one row per event and one column per channel. It covers dnsmasq, the upstream DNS servers, a DHCP range almost full, another DHCP server, address conflicts,
+  the disk, the memory and the restart of this server, new versions, machines, ports, services, reverse proxies and certificates;
+- **For which machines**: one bell per machine, per monitored port and per service. The same bells are in the right-click menu of an address.
+
+The chosen machines and ports are tested every minute, and an outage is only announced after the second failure. When a monitored machine is silent, its ports are not announced one by
+one; when it comes back, they have three minutes to start again. Looking for another DHCP server sends a real request on the network, once an hour, without ever taking an address;
+unticking its row stops it.
 
 **ntfy**, for a notification on your phone without an outside service: the address of your server, the topic, and if needed an access token or an account allowed to write to it.
 
@@ -324,6 +334,7 @@ Comments are in French, names in English.
 - `ports.py`: monitored ports
 - `dashboard.py`: home page tiles and icons
 - `watch.py`: monitoring of services, and alerts
+- `health.py`: disk, memory, DHCP range, upstream DNS, other DHCP server
 - `notify.py`: sending of alerts through ntfy, email or a webhook
 - `package.py`: dnsmasq version, search and update through apt
 - `shell.py`, `preparer-ssh.sh`: SSH connections, keys and terminals

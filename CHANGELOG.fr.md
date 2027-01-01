@@ -2,6 +2,16 @@
 
 [English](CHANGELOG.md) | **Français**
 
+## 2.10.0-beta.2
+Version d'essai.
+
+- Nouvelle page « Notifications », menu « Administration » : par où, pour quoi, et pour quelles machines.
+- Chaque canal a son interrupteur, qui coupe tout sans perdre ses réglages, et reçoit seulement ce que vous cochez.
+- Une cloche par machine et par port surveillé, sur cette page et au clic droit sur une adresse. Une machine muette est annoncée une fois, pas port par port.
+- Nouvelles surveillances : serveurs DNS en amont, plage DHCP presque pleine, autre serveur DHCP, conflit d'adresse, disque, mémoire, redémarrage du serveur. Elles sont actives
+  d'office sur les canaux déjà réglés.
+- Les services se choisissent au même endroit, sans passer par leur tuile.
+
 ## 2.10.0-beta.1
 Version d'essai.
 

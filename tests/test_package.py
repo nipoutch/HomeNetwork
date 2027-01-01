@@ -219,10 +219,10 @@ def test_interface_and_alerts(place):
 def test_new_kinds_of_alerts_are_on(place):
     state = place.d / "state"
     (state / "alerts.json").write_text('{"url": "", "kinds": ["service"]}')                                       # réglé avec la 2.2.0
-    assert Watch(str(state), list, dict, str).kinds == ["service", "connexion", "version"]
+    assert set(KINDS) - set(Watch(str(state), list, dict, str).kinds) == {"dnsmasq", "proxy", "appareil", "certificat"}
     before = json.dumps([k for k in KINDS if k != "version"])                                                     # avec la 2.3.0, « connexion » refusée
     (state / "alerts.json").write_text('{"url": "", "kinds": ["service"], "all": %s}' % before)
-    assert Watch(str(state), list, dict, str).kinds == ["service", "version"]
+    assert set(Watch(str(state), list, dict, str).kinds) == {"service", "version"}
 
 
 def test_two_at_once(place):

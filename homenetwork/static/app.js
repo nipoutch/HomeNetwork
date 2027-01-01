@@ -232,9 +232,9 @@ function diffNode(text) {
 // ---------------------------------------------------------------- cadre général
 
 // Le troisième élément réserve la page aux administrateurs. L'accueil a des sous-pages : #accueil/panne.
-const ICON = { accueil: "house", reseau: "network", dns: "signpost", proxy: "waypoints", reglages: "settings", fichiers: "file-text", service: "activity", assistant: "list-checks", connexions: "square-terminal", historique: "history", comptes: "users" };
+const ICON = { accueil: "house", reseau: "network", dns: "signpost", proxy: "waypoints", reglages: "settings", fichiers: "file-text", service: "activity", notifications: "bell", assistant: "list-checks", connexions: "square-terminal", historique: "history", comptes: "users" };
 const PAGES = { accueil: [_("Accueil"), pageHome], reseau: [_("Réseau"), pageNetwork], dns: ["DNS", pageDns], proxy: [_("Proxy"), pageProxies], reglages: [_("Réglages"), pageSettings],
-  fichiers: [_("Fichiers"), pageFiles], service: [_("Service"), pageService], connexions: [_("Connexions"), pageRemote, true], historique: [_("Historique"), pageHistory], comptes: [_("Comptes"), pageAccounts, true], assistant: [_("Configuration guidée"), pageGuide, true] };
+  fichiers: [_("Fichiers"), pageFiles], service: [_("Service"), pageService], notifications: [_("Notifications"), pageNotify, true], connexions: [_("Connexions"), pageRemote, true], historique: [_("Historique"), pageHistory], comptes: [_("Comptes"), pageAccounts, true], assistant: [_("Configuration guidée"), pageGuide, true] };
 const FRONT = ["accueil", "reseau"];      // hors du menu « Administration » : l'accueil s'ouvre par le nom « HomeNetwork », Réseau par son onglet
 const canEdit = () => state && state.user.role === "admin";
 let state = null;        // dernier /api/state
@@ -731,7 +731,7 @@ const UPSTREAM = [["cloudflare", "Cloudflare", _("Rapide, s'engage à ne pas gar
   ["box", _("Votre box"), _("Les serveurs de votre fournisseur d'accès.")], ["autre", _("Un autre"), ""]];
 /** Étapes, dans l'ordre : identifiant, titre, et si elle n'existe qu'en mode avancé. */
 const STEPS = [["ecoute", _("Écoute"), true], ["noms", _("Noms et Internet")], ["dhcp", _("Adresses (DHCP)")], ["surveillance", _("Surveillance"), true], ["proxy", _("Reverse proxy")], ["accueil", _("Page d'accueil")],
-  ["alertes", _("Alertes"), true], ["compte", _("Votre compte")], ["fin", _("Mise en service")]];
+  ["alertes", _("Notifications"), true], ["compte", _("Votre compte")], ["fin", _("Mise en service")]];
 
 /** L'assistant. Chaque étape enregistre ce qu'elle montre, puis passe à la suivante ; tout se saute, une étape ou l'ensemble. L'étape ouverte est dans l'adresse : #assistant/dhcp. */
 async function pageGuide(root, page) {
@@ -2061,7 +2061,94 @@ async function addressMenu(x, y, ip) {
     a.ssh && !a.router ? a.ssh.list.length ? a.ssh.list.map((x) => ({ label: _("Terminal SSH {0}@{1}", x.user, shortName(x.host, a.net.domain)), run: () => openShell(x.host) }))
       : [{ label: _("Ajouter une connexion SSH"), run: () => sshForm(a.ssh) }] : [],
     [...misc, { label: _("Copier l'adresse IP"), run: () => copy(ip) }],
-    ...(ip.includes(":") ? [] : portItems(ip, a.presence.ports[ip] || []))]);
+    ...(ip.includes(":") ? [] : portItems(ip, a.presence.ports[ip] || [], a))]);
+}
+
+// ---------------------------------------------------------------- notifications
+
+/** Une cloche qu'on allume ou qu'on éteint. `set` enregistre ; en cas d'échec, elle revient comme avant. */
+function bell(on, label, set, props = {}) {
+  const b = h("button", { type: "button", ...props, class: "cloche " + (props.class || ""), onclick: async () => {
+    if (b.disabled) return;
+    const to = b.getAttribute("aria-pressed") !== "true";
+    b.disabled = true;
+    try { await set(to); b.turn(to); } catch (e) { closeMenu(); showError(e); }
+    b.disabled = false;
+    b.focus();
+  } });
+  b.turn = (v) => { b.setAttribute("aria-pressed", String(v)); b.title = v ? _("{0} : notifications activées", label) : _("{0} : sans notification", label); b.setAttribute("aria-label", _("Me prévenir pour {0}", label)); b.replaceChildren(icon(v ? "bell-ring" : "bell-off")); };
+  b.turn(on);
+  return b;
+}
+
+const CHANNEL_ICON = { ntfy: "send", mail: "mail", webhook: "webhook" };
+const CHANNEL_ABOUT = { ntfy: () => _("Une notification sur le téléphone, par votre propre serveur."), mail: () => _("Par le serveur d'envoi de votre fournisseur, ou le vôtre."), webhook: () => _("Pour n8n ou un autre outil, qui en fait ce que vous voulez.") };
+
+/** Page Notifications, dans l'ordre où l'on se pose les questions : par où, pour quoi, et pour quelles machines. Tout s'enregistre au clic. */
+async function pageNotify(root, page) {
+  const where = h("div", { class: "canaux" }), what = h("div", {}), who = h("div", {});
+  let a;
+  const ready = () => Object.keys(CHANNEL_TITLE).map((id) => [id, a.channels[id]]).filter(([, c]) => c.set);
+  const post = async (path, data) => { Object.assign(a, await api("alerts/" + path, data)); drawWhere(); };
+  root.append(h("div", { class: "entete" }, h("div", {}, h("h1", {}, _("Notifications")), h("p", {}, _("Choisissez par où vous prévenir, pour quoi, et pour quelles machines. Chaque changement s'enregistre aussitôt.")))),
+    h("section", { class: "suite premier" }, h("h2", {}, _("Par où")), where),
+    h("section", { class: "suite" }, h("h2", {}, _("Pour quoi")), what),
+    h("section", { class: "suite" }, h("h2", {}, _("Pour quelles machines")), who));
+
+  function setup(id) {
+    const f = alertFields(a, id);
+    formDialog({ title: CHANNEL_TITLE[id](), action: _("Enregistrer"), body: f.nodes, save: async () => { await f.save(); toast(_("Notifications enregistrées.")); await page.refresh(); } });
+  }
+
+  function drawWhere() {
+    where.replaceChildren(...Object.entries(CHANNEL_TITLE).map(([id, title]) => {
+      const c = a.channels[id];
+      const power = c.set && h("input", { type: "checkbox", class: "levier", role: "switch", checked: c.on, "aria-label": _("Envoyer par {0}", title()), onchange: async () => {
+        try { await post("channel", { channel: id, on: power.checked }); drawWhat(); } catch (e) { power.checked = !power.checked; showError(e); }
+      } });
+      const state = !c.set ? h("p", { class: "faible" }, CHANNEL_ABOUT[id]()) : !c.on ? h("p", {}, h("span", { class: "marque attente" }, _("coupé")), " ", _("Rien ne part par ce canal. Ses réglages sont gardés."))
+        : h("p", {}, c.sent ? _("{0}, dernier envoi le {1}.", c.server, dateTime(c.sent)) : _("{0}, aucun envoi pour l'instant.", c.server));
+      return h("section", { class: "maj canal-carte" + (c.set && !c.on ? " coupe" : ""), "data-canal": id }, h("header", {}, h("h3", { icon: CHANNEL_ICON[id] }, title()), power), state,
+        c.on && c.error && h("p", { class: "avertissement" }, (c.waiting ? several(c.waiting, _("{0} message attend de partir."), _("{0} messages attendent de partir.")) + " " : "") + c.error),
+        h("div", { class: "outils" }, h("button", { class: c.set ? "btn" : "btn fort", onclick: () => setup(id) }, c.set ? _("Modifier") : _("Configurer"))));
+    }), ...(a.broken ? [h("p", { class: "erreur" }, a.broken)] : []));
+  }
+
+  /** Une ligne par événement, une colonne par canal réglé. */
+  function drawWhat() {
+    const ways = ready();
+    if (!ways.length) { what.replaceChildren(h("p", { class: "vide" }, _("Configurez d'abord un canal ci-dessus : ce tableau vous laissera choisir ce qu'il reçoit."))); return; }
+    const cell = (k, [id, c]) => {
+      const box = h("input", { type: "checkbox", checked: !a.off[id].includes(k.id), "aria-label": `${k.label}, ${CHANNEL_TITLE[id]()}`, onchange: async () => {
+        try { await post("route", { kind: k.id, channel: id, on: box.checked }); } catch (e) { box.checked = !box.checked; showError(e); }
+      } });
+      return h("td", { class: "croix" + (c.on ? "" : " coupe") }, h("label", {}, box, h("span", {}, CHANNEL_TITLE[id]())));
+    };
+    what.replaceChildren(h("div", { class: "cadre quoi" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, _("Événement")), ways.map(([id, c]) => h("th", { class: "croix" + (c.on ? "" : " coupe") }, CHANNEL_TITLE[id](), !c.on && h("span", { class: "sous" }, _("coupé")))))),
+      a.groups.map((x) => h("tbody", {}, h("tr", { class: "rubrique" }, h("th", { colspan: String(ways.length + 1), scope: "rowgroup" }, x.title)), x.kinds.map((k) => {
+        const m = a.measures[k.id];
+        return h("tr", { "data-sorte": k.id }, h("td", {}, k.label, k.hint && h("span", { class: "sous" }, k.hint), m && h("span", { class: "sous mesure" }, h("i", { class: "point " + (m.ok ? "up" : "ferme") }), _("En ce moment : {0}.", m.text))), ways.map((w) => cell(k, w)));
+      }))))));
+  }
+
+  function drawWho() {
+    const ring = (data, label, x) => bell(x.on, label, async (v) => { await api("alerts/bell", { ...data, on: v }); x.on = v; });
+    const pill = (data, label, x, point) => h("span", { class: "puce" }, point, h("span", {}, label), ring(data, label, x));
+    const other = h("select", { "aria-label": _("Ajouter une machine"), onchange: async () => { try { await api("alerts/bell", { ip: other.value, on: true }); await page.refresh(); } catch (e) { showError(e); } } },
+      h("option", { value: "" }, _("Ajouter une machine…")), a.others.map((x) => h("option", { value: x.ip }, x.name)));
+    const point = (state) => h("i", { class: "point " + state });
+    who.replaceChildren(h("p", { class: "faible" }, _("Une cloche allumée vous prévient quand la machine, le port ou le service ne répond plus, puis quand il revient. Au clic droit sur une adresse du plan, les mêmes cloches.")),
+      h("div", { class: "cadre machines" }, a.machines.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, _("Machine")), h("th", {}, _("Ports surveillés")))), h("tbody", {}, a.machines.map((m) => h("tr", { "data-ip": m.ip },
+        h("td", {}, pill({ ip: m.ip }, m.name, m, point(m.state))),
+        h("td", {}, h("div", { class: "puces" }, m.ports.map((p) => pill({ ip: m.ip, port: p.port }, portName(p), p, portPoint(p))), h("button", { class: "lien", onclick: () => portsForm(m.ip, m.ports.map((p) => p.port), () => page.refresh()).catch(showError) }, m.ports.length ? _("Modifier les ports") : _("Surveiller des ports"))))))))
+        : h("p", { class: "vide" }, _("Aucune machine pour l'instant."))),
+      a.others.length > 0 && h("div", { class: "outils" }, other),
+      h("h3", { class: "sous-titre" }, _("Services publiés")),
+      a.services.length ? h("div", { class: "puces" }, a.services.map((s) => pill({ service: s.id }, s.title, s, point(s.ok === null || s.ok === undefined ? "" : s.ok ? "up" : "down")))) : h("p", { class: "faible" }, _("Aucun service derrière un reverse proxy.")));
+  }
+
+  page.refresh = async () => { a = await api("alerts/page"); drawWhere(); drawWhat(); drawWho(); };
+  await page.refresh();
 }
 
 // ---------------------------------------------------------------- ports surveillés
@@ -2071,13 +2158,14 @@ const portName = (p) => (p.name ? `${p.name} (${p.port})` : _("port {0}", p.port
 const portsText = (list) => list.map((p) => `${portName(p)} ${PORT_STATES[p.state][1]}`).join(", ");
 const portPoint = (p) => h("i", { class: "point " + PORT_STATES[p.state][0] });
 
-/** Bas du menu d'une adresse : ses ports, un par ligne. Un clic teste le port sans fermer le menu. */
-function portItems(ip, list) {
+/** Bas du menu d'une adresse : ses notifications, puis ses ports, un par ligne. Un clic teste le port sans fermer le menu ; la cloche prévient quand il ne répond plus. */
+function portItems(ip, list, a) {
+  const rings = a.bell, turn = (port) => async (on) => { const x = await api("alerts/bell", { ip, port, on }); Object.assign(rings, x.bell || { machine: false, ports: [] }); };
   const row = (p) => {
     const text = PORT_STATES[p.state][1] + (p.state === "open" && p.ms !== null ? _(", {0} ms", p.ms) : "");
     const test = h("button", { role: "menuitem", class: "tester", title: _("Tester ce port maintenant"), "aria-label": _("{0}, {1}. Tester maintenant", portName(p), text), onclick: () => again(p.port, [node]) },
       portPoint(p), h("span", { class: "service" }, p.name || _("Port")), h("span", { class: "num" }, String(p.port)), h("span", { class: "resultat" }, text));
-    const node = h("div", { class: "port", "data-port": p.port }, test, canEdit() && h("button", { role: "menuitem", class: "danger oter", title: _("Ne plus surveiller ce port"), "aria-label": _("Retirer {0}", portName(p)), onclick: async () => {
+    const node = h("div", { class: "port", "data-port": p.port }, test, rings && bell(rings.ports.includes(p.port), portName(p), turn(p.port), { role: "menuitemcheckbox" }), canEdit() && h("button", { role: "menuitem", class: "danger oter", title: _("Ne plus surveiller ce port"), "aria-label": _("Retirer {0}", portName(p)), onclick: async () => {
       try { await savePorts(ip, rows.filter((n) => n.isConnected && n !== node).map((n) => +n.dataset.port)); } catch (e) { closeMenu(); return showError(e); }
       const next = node.nextElementSibling || node.previousElementSibling;
       node.remove();
@@ -2103,8 +2191,13 @@ function portItems(ip, list) {
   };
   rows = list.map(row);
   const all = h("button", { role: "menuitem", onclick: () => again(0, rows.filter((n) => n.isConnected)) }, _("Tester tous les ports"));
-  return [[canEdit() && { label: list.length ? _("Ajouter ou retirer des ports") : _("Surveiller des ports"), run: () => portsForm(ip, list.map((p) => p.port)).catch(showError) }, list.length > 1 && { node: all }],
-    list.length ? [{ node: h("p", {}, h("span", {}, _("Ports surveillés, un clic pour tester"))) }, ...rows.map((node) => ({ node }))] : []];
+  const machine = rings && h("div", { class: "port" }, h("button", { role: "menuitem", class: "tester seul", onclick: () => lamp.click() }, _("Me prévenir si elle ne répond plus")), null);
+  const lamp = rings && bell(rings.machine, _("cette machine"), turn(0), { role: "menuitemcheckbox" });
+  if (machine) machine.append(lamp);
+  const notify = rings && !a.own ? [[{ node: h("p", {}, h("span", {}, _("Notifications"))) }, { node: machine },
+    { label: a.channels ? _("Toutes les notifications") : _("Choisir par où être prévenu"), icon: "bell", href: "#notifications" }]] : [];
+  return [...notify, [canEdit() && { label: list.length ? _("Ajouter ou retirer des ports") : _("Surveiller des ports"), run: () => portsForm(ip, list.map((p) => p.port)).catch(showError) }, list.length > 1 && { node: all }],
+    list.length ? [{ node: h("p", {}, h("span", {}, rings ? _("Ports surveillés : un clic teste, la cloche prévient") : _("Ports surveillés, un clic pour tester"))) }, ...rows.map((node) => ({ node }))] : []];
 }
 
 async function savePorts(ip, ports) {
@@ -2139,7 +2232,7 @@ function portEditor(ports, known) {
 }
 
 /** Ports surveillés d'une adresse. Une liste toute prête s'ajoute à ce qui est là ; on retire ensuite ce qui ne sert pas. */
-async function portsForm(ip, ports) {
+async function portsForm(ip, ports, done = () => {}) {
   const { presets, known } = await api("ports"), editor = portEditor(ports, known);
   const select = h("select", { onchange: () => { const p = presets.find((x) => x.id === select.value); if (p) editor.put(p.ports); select.value = ""; } },
     h("option", { value: "" }, _("Choisir une liste…")), presets.map((p) => h("option", { value: p.id }, `${p.name} : ${p.ports.join(", ")}`)));
@@ -2148,7 +2241,7 @@ async function portsForm(ip, ports) {
     h("p", { class: "petit faible" }, _("Ports TCP. Ils sont testés à la même fréquence que la présence des machines.")),
     h("div", { class: "prets" }, h("button", { class: "lien", type: "button", onclick: () => editor.clear() }, _("Tout retirer")),
       h("button", { class: "lien", type: "button", onclick: () => { d.close(); presetsDialog().catch(showError); } }, _("Gérer les listes")))],
-  save: async () => { await savePorts(ip, editor.value()); if (sheet) await sheet(); toast(_("Ports enregistrés et testés.")); } });
+  save: async () => { await savePorts(ip, editor.value()); if (sheet) await sheet(); await done(); toast(_("Ports enregistrés et testés.")); } });
   editor.input.focus();
 }
 
@@ -3126,8 +3219,8 @@ const MAILERS = [["Gmail", "smtp.gmail.com", 587, "starttls", true], ["Yahoo", "
   ["Free", "smtp.free.fr", 587, "starttls"], ["OVH", "ssl0.ovh.net", 465, "tls"], ["Infomaniak", "mail.infomaniak.com", 465, "tls"], ["IONOS", "smtp.ionos.fr", 465, "tls"]];
 const CHANNEL_TITLE = { ntfy: () => "ntfy", mail: () => _("E-mail"), webhook: () => _("Webhook (n8n…)") };
 
-/** Les canaux d'alerte : une case ouvre les réglages de chacun, qui s'essaient sans être enregistrés. Sert à la page Service et à la configuration guidée. */
-function alertFields(a) {
+/** Les canaux d'alerte : une case ouvre les réglages de chacun, qui s'essaient sans être enregistrés. `only` : un seul canal, sans case. Sert à la page Notifications et à la configuration guidée. */
+function alertFields(a, only = "") {
   const line = (value, props) => h("input", { value: value === undefined || value === null ? "" : String(value), autocomplete: "off", spellcheck: "false", ...props });
   const secret = (known) => h("input", { type: "password", autocomplete: "new-password", placeholder: known ? _("Inchangé") : "" });
   const pick = (value, options) => h("select", {}, options.map(([id, label]) => h("option", { value: id, selected: String(id) === String(value) }, label)));
@@ -3174,40 +3267,31 @@ function alertFields(a) {
     },
   };
 
+  const tester = (id, f) => { const b = h("button", { class: "btn", type: "button", onclick: () => busy(b, _("Envoi…"), async () => { try { await api("alerts/test", { channel: id, settings: f.data() }); toast(_("Message d'essai envoyé.")); } catch (e) { showError(e, _("Essai refusé")); } }) }, _("Envoyer un essai")); return b; };
+  if (only) {
+    const f = forms[only]();
+    return { nodes: [f.body, h("div", {}, tester(only, f))], save: () => api("alerts", { channels: { [only]: { on: true, ...f.data() } } }) };
+  }
   const parts = Object.entries(forms).map(([id, make]) => {
     const on = h("input", { type: "checkbox", checked: a.channels[id].on }), f = make();
-    const test = h("button", { class: "btn", type: "button", onclick: () => busy(test, _("Envoi…"), async () => { try { await api("alerts/test", { channel: id, settings: f.data() }); toast(_("Message d'essai envoyé.")); } catch (e) { showError(e, _("Essai refusé")); } }) }, _("Envoyer un essai"));
-    const inside = h("div", { class: "canal-corps" }, f.body, h("div", {}, test));
+    const inside = h("div", { class: "canal-corps" }, f.body, h("div", {}, tester(id, f)));
     const draw = () => { inside.hidden = !on.checked; };
     on.addEventListener("change", draw);
     draw();
     return { id, on, f, node: h("section", { class: "canal", "data-canal": id }, h("label", { class: "coche" }, on, h("span", {}, CHANNEL_TITLE[id]())), inside) };
   });
-  const fresh = !Object.values(a.channels).some((c) => c.set);
-  const kinds = a.all.map(([id, label]) => { const c = h("input", { type: "checkbox", checked: fresh || a.kinds.includes(id) }); return { id, c, row: h("label", { class: "coche" }, c, h("span", {}, label)) }; });
-  return { nodes: [parts.map((p) => p.node), h("fieldset", { class: "cases" }, h("legend", {}, _("Me prévenir pour")), kinds.map((k) => k.row))],
-    save: () => api("alerts", { channels: Object.fromEntries(parts.map((p) => [p.id, { on: p.on.checked, ...p.f.data() }])), kinds: kinds.filter((k) => k.c.checked).map((k) => k.id) }) };
+  return { nodes: [parts.map((p) => p.node), h("p", { class: "faible petit" }, _("Tout est annoncé au départ : pannes, disque plein, nouvel appareil… Le détail se choisit ensuite, page Notifications."))],
+    save: () => api("alerts", { channels: Object.fromEntries(parts.map((p) => [p.id, { on: p.on.checked, ...p.f.data() }])) }) };
 }
 
-/** Alertes : ntfy, e-mail ou webhook. */
+/** Résumé des notifications, page Service : tout se règle sur leur propre page. */
 function alertBox() {
-  const text = h("div", { class: "envois" }), box = h("section", { class: "maj" }, h("h2", { icon: "bell" }, _("Alertes")), text, h("div", { class: "outils" }, h("button", { class: "btn", onclick: () => form().catch(showError) }, _("Régler les alertes"))));
-  function draw(a) {
-    const used = Object.entries(a.channels).filter(([, c]) => c.on);
-    text.replaceChildren(...(used.length ? used.flatMap(([id, c]) => [
-      h("p", {}, h("strong", {}, CHANNEL_TITLE[id]()), " ", c.sent ? _("par {0}, dernier envoi le {1}.", c.server, dateTime(c.sent)) : _("par {0}.", c.server)),
-      c.error && h("p", { class: "avertissement" }, (c.waiting ? several(c.waiting, _("{0} message attend de partir."), _("{0} messages attendent de partir.")) + " " : "") + c.error)])
-      : [h("p", {}, _("HomeNetwork peut vous prévenir par ntfy, par e-mail ou par un webhook : panne d'un service, nouvel appareil, dnsmasq arrêté."))]).filter(Boolean),
-      ...(a.broken ? [h("p", { class: "erreur" }, a.broken)] : []));
-  }
-  api("alerts").then(draw).catch(() => {});
-
-  async function form() {
-    const f = alertFields(await api("alerts"));
-    formDialog({ title: _("Alertes"), action: _("Enregistrer"), body: [f.nodes,
-      h("p", { class: "faible petit" }, _("Pour ne plus être prévenu d'un seul service : menu « Administration », « Personnaliser l'accueil », puis « Modifier » sur sa tuile."))],
-      save: async () => { draw(await f.save()); toast(_("Alertes enregistrées.")); } });
-  }
+  const text = h("div", { class: "envois" }), box = h("section", { class: "maj" }, h("h2", { icon: "bell" }, _("Notifications")), text, h("div", { class: "outils" }, h("a", { class: "btn", href: "#notifications" }, _("Régler les notifications"))));
+  api("alerts").then((a) => {
+    const used = Object.entries(a.channels).filter(([, c]) => c.on), bad = used.filter(([, c]) => c.error);
+    text.replaceChildren(...[h("p", {}, used.length ? _("Envoyées par {0}.", used.map(([id]) => CHANNEL_TITLE[id]()).join(", ")) : _("HomeNetwork peut vous prévenir par ntfy, par e-mail ou par un webhook : panne d'un service, nouvel appareil, dnsmasq arrêté.")),
+      ...bad.map(([id, c]) => h("p", { class: "avertissement" }, h("strong", {}, CHANNEL_TITLE[id]()), " : ", c.error)), a.broken && h("p", { class: "erreur" }, a.broken)].filter(Boolean));
+  }).catch(() => {});
   return box;
 }
 

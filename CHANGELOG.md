@@ -2,6 +2,16 @@
 
 **English** | [Français](CHANGELOG.fr.md)
 
+## 2.10.0-beta.2
+Beta version.
+
+- New “Notifications” page, “Administration” menu: how, about what, and for which machines.
+- Each channel has its switch, which cuts everything without losing its settings, and only receives what you tick.
+- A bell per machine and per monitored port, on this page and in the right-click menu of an address. A silent machine is announced once, not port by port.
+- New monitoring: upstream DNS servers, DHCP range almost full, other DHCP server, address conflict, disk, memory, server restart. It is on by default for the channels already
+  set up.
+- Services are chosen in the same place, without going through their tile.
+
 ## 2.10.0-beta.1
 Beta version.
 

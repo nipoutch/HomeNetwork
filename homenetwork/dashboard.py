@@ -493,6 +493,12 @@ class Dashboard:
             self.hidden = [i for i in self.hidden if i != ident]
             self._save()
 
+    def silence(self, ident: str, quiet: bool) -> None:
+        """Ne plus prévenir, ou de nouveau, quand ce service tombe."""
+        with self.lock:
+            self.custom[ident] = {**self.custom.get(ident, {}), "quiet": bool(quiet)}
+            self._save()
+
     def edit(self, ident: str, data: dict, names: set[str]) -> str:
         """Change une tuile, ou en ajoute une (ident vide)."""
         title, color, how = clean_text(data.get("title"), 60), clean_color(data.get("color")), str(data.get("sub") or "")

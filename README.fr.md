@@ -152,9 +152,19 @@ Le test ouvre une connexion TCP depuis ce serveur et la referme, à la même fr�
 rien ne répond (machine éteinte ou pare-feu). L'UDP n'est pas testé : un port UDP ouvert ne répond en général rien. 50 ports par adresse, 1000 en tout.
 Les ports sont attachés à l'adresse IP : pour une machine en bail dynamique, fixez d'abord son adresse.
 
-## Alertes
+## Notifications
 
-Page Service, « Régler les alertes ». Trois canaux, à utiliser seuls ou ensemble ; chacun s'essaie avant d'être enregistré, et la panne de l'un ne retient pas les autres.
+Menu « Administration », « Notifications ». La page suit trois questions :
+
+- **Par où** : trois canaux, à utiliser seuls ou ensemble. Chacun s'essaie avant d'être enregistré, et la panne de l'un ne retient pas les autres. Son interrupteur coupe tout ce qui
+  part par lui, sans perdre ses réglages ;
+- **Pour quoi** : un tableau, une ligne par événement et une colonne par canal. Il couvre dnsmasq, les serveurs DNS en amont, la plage DHCP presque pleine, un autre serveur DHCP,
+  les conflits d'adresse, le disque, la mémoire et le redémarrage de ce serveur, les nouvelles versions, les machines, les ports, les services, les reverse proxies et les certificats ;
+- **Pour quelles machines** : une cloche par machine, par port surveillé et par service. Les mêmes cloches sont dans le menu du clic droit d'une adresse.
+
+Machines et ports choisis sont testés chaque minute, et une panne n'est annoncée qu'au deuxième échec. Quand une machine surveillée est muette, ses ports ne sont pas annoncés un par un ;
+à son retour, ils ont trois minutes pour repartir. La recherche d'un autre serveur DHCP envoie une vraie demande sur le réseau, une fois par heure, sans jamais prendre d'adresse ; décocher
+sa ligne l'arrête.
 
 **ntfy**, pour une notification sur le téléphone sans passer par un service extérieur : l'adresse de votre serveur, le sujet, et si besoin un jeton d'accès ou un compte
 qui a le droit d'y écrire.
@@ -345,6 +355,7 @@ HomeNetwork se retire seul : dnsmasq continue alors avec la même configuration.
 - `ports.py` : ports surveillés
 - `dashboard.py` : tuiles de l'accueil et icônes
 - `watch.py` : surveillance des services et alertes
+- `health.py` : disque, mémoire, plage DHCP, DNS en amont, autre serveur DHCP
 - `notify.py` : envoi des alertes par ntfy, e-mail ou webhook
 - `package.py` : version de dnsmasq, recherche et mise à jour par apt
 - `static/icons.js` : icônes de Lucide (licence ISC), réduites à celles qui servent

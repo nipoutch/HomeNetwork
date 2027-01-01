@@ -64,6 +64,7 @@ def web(tmp_path, browser, monkeypatch):
     app.users.create("admin", "motdepasse-essai", "admin")
     app.users.create("invite", "motdepasse-essai", "lecture")
     app.dashboard.enable(True)
+    app.rivals.search = lambda: []                                                            # pas de vraie demande DHCP à chaque essai
     npm = app.proxies.items[0]
     npm.hosts = [{"id": i, "domains": [f"{n}.maison.lan"], "scheme": "http", "host": "127.0.0.1", "port": port, "certificate_id": 0, "ssl_forced": False, "websocket": False,
                   "block_exploits": False, "enabled": True, "error": "", "access_list_id": 0, "paths": []} for i, (n, port) in enumerate((("photo", site.server_port), ("nas", site.server_port), ("wol", 9)), 1)]
@@ -206,7 +207,7 @@ def test_reader_sees_no_control(web):
         page.goto(web.url + "#" + name)
         page.wait_for_selector("main h1")
         page.wait_for_timeout(200)
-        for text in ("Personnaliser", "Ajouter un bail fixe", "Régler les alertes", "Exporter la configuration", "Redémarrer"):
+        for text in ("Personnaliser", "Ajouter un bail fixe", "Régler les notifications", "Exporter la configuration", "Redémarrer"):
             assert not page.locator(f"button:has-text('{text}')").first.is_visible(), (name, text)
     page.goto(web.url + "#reseau")
     page.locator(".plan [data-ip='10.0.0.20']").click()
@@ -339,61 +340,117 @@ def test_locked_files(web):
     assert locked()
 
 
-def test_alerts(web):
-    page = web.page("admin", accept_downloads=True)
+def test_notifications_by_webhook(web):
+    page = web.page("admin")
     page.goto(web.url + "#service")
-    page.click("text=Régler les alertes")
-    page.click("dialog [data-canal=webhook] >> text=Webhook")
+    page.click("text=Régler les notifications")
+    page.wait_for_selector("text=Configurez d'abord un canal")
+    page.click("[data-canal=webhook] >> text=Configurer")
     champ(page, "Adresse du webhook").fill(web.hook)
-    page.click("dialog [data-canal=webhook] >> text=Envoyer un essai")
+    page.click("dialog >> text=Envoyer un essai")
     page.wait_for_selector("text=Message d'essai envoyé")
     assert "Essai de HomeNetwork" in web.got[0]
     valider(page)
-    page.wait_for_selector(".envois:has-text('par 127.0.0.1')")
+    page.wait_for_selector("[data-canal=webhook]:has-text('127.0.0.1, aucun envoi')")
+    assert web.app.watch.on == ["webhook"]
 
 
-def test_alerts_by_ntfy_and_mail(web, monkeypatch):
-    """Les champs utiles seulement, les réglages du fournisseur choisi, et jamais le secret dans la page."""
+def test_notifications_page(web, monkeypatch):
+    """Par où, pour quoi, pour quelles machines : chaque clic s'enregistre, et un canal se coupe d'un geste."""
     from homenetwork import notify
     sent = []
     for way in (notify.Ntfy, notify.Mail):
         monkeypatch.setattr(way, "send", classmethod(lambda cls, x, message, ip: sent.append((cls.name, dict(x)))))
+    w = web.app.watch
+    web.app.ports.set_host("127.0.0.1", [22, 80])
     page = web.page("admin")
-    page.goto(web.url + "#service")
-    page.click("text=Régler les alertes")
-    assert not page.locator("dialog .canal-corps:visible").count()
-    ntfy, mail = page.locator("dialog [data-canal=ntfy]"), page.locator("dialog [data-canal=mail]")
-    ntfy.locator("text=ntfy").first.click()
-    ntfy.locator("input[placeholder='https://ntfy.exemple.fr']").fill("https://ntfy.maison.lan")
-    ntfy.locator("input[placeholder=homenetwork]").fill("maison")
-    assert not ntfy.locator("input[type=password]").is_visible()
-    ntfy.locator("select").first.select_option("token")
-    ntfy.locator("input[type=password]").fill("tk_secret")
-    assert not ntfy.locator("text=Nom du compte").is_visible()
-    mail.locator("text=E-mail").first.click()
-    mail.locator("select").first.select_option("Gmail")
-    assert mail.locator("input[placeholder='smtp.exemple.fr']").input_value() == "smtp.gmail.com" and mail.locator("select").nth(1).input_value() == "starttls"
-    mail.locator("text=Gmail demande un").wait_for()
+    page.goto(web.url + "#notifications")
+    page.click("[data-canal=ntfy] >> text=Configurer")
+    box = page.locator("dialog")
+    box.locator("input[placeholder='https://ntfy.exemple.fr']").fill("https://ntfy.maison.lan")
+    box.locator("input[placeholder=homenetwork]").fill("maison")
+    assert not box.locator("input[type=password]").is_visible()
+    box.locator("select").first.select_option("token")
+    box.locator("input[type=password]").fill("tk_secret")
+    assert not box.locator("text=Nom du compte").is_visible()
+    valider(page)
+    page.click("[data-canal=mail] >> text=Configurer")
+    box.locator("select").first.select_option("Gmail")
+    assert box.locator("input[placeholder='smtp.exemple.fr']").input_value() == "smtp.gmail.com" and box.locator("select").nth(1).input_value() == "starttls"
+    box.locator("text=Gmail demande un").wait_for()
     champ(page, "Identifiant").fill("moi@gmail.com")
     champ(page, "Identifiant").blur()
     assert champ(page, "Expéditeur").input_value() == champ(page, "Destinataires").input_value() == "moi@gmail.com"
-    mail.locator("input[type=password]").fill("mot secret")
-    mail.locator("text=Envoyer un essai").click()
+    box.locator("input[type=password]").fill("mot secret")
+    box.locator("text=Envoyer un essai").click()
     page.wait_for_selector("text=Message d'essai envoyé")
-    assert sent[0][0] == "mail" and sent[0][1]["port"] == 587 and sent[0][1]["secret"] == "mot secret" and not web.app.watch.on
-    photo(page, "alertes-canaux")
+    assert sent[0][0] == "mail" and sent[0][1]["port"] == 587 and sent[0][1]["secret"] == "mot secret" and w.on == ["ntfy"]
+    photo(page, "notif-courriel")
     valider(page)
-    page.wait_for_selector(".envois:has-text('smtp.gmail.com')")
-    assert web.app.watch.on == ["ntfy", "mail"]
-    page.click("text=Régler les alertes")
-    assert mail.locator("input[type=password]").input_value() == "" and mail.locator("input[type=password]").get_attribute("placeholder") == "Inchangé"
+    page.wait_for_selector("[data-canal=mail]:has-text('smtp.gmail.com')")
+    assert w.on == ["ntfy", "mail"]
+    page.click("[data-canal=mail] >> text=Modifier")                                         # le secret ne revient pas dans la page
+    assert box.locator("input[type=password]").input_value() == "" and box.locator("input[type=password]").get_attribute("placeholder") == "Inchangé"
     page.click("dialog >> text=Annuler")
+    # Pour quoi
+    page.click("[aria-label='Disque presque plein, E-mail']")
+    page.wait_for_function("() => !document.querySelector(\"[aria-label='Disque presque plein, E-mail']\").checked")
+    for _ in range(50):
+        if "disque" in w.off["mail"]:
+            break
+        page.wait_for_timeout(50)
+    assert w.off["mail"] == ["disque"] and not w.off["ntfy"]
+    # Un canal coupé : plus rien ne part, rien n'est perdu
+    page.click("[data-canal=ntfy] .levier")
+    page.wait_for_selector("[data-canal=ntfy] >> text=Rien ne part par ce canal")
+    page.wait_for_selector(".quoi th.coupe:has-text('ntfy')")
+    assert w.on == ["mail"] and w.ways["ntfy"]["secret"] == "tk_secret"
+    # Pour quelles machines
+    page.click("[data-ip='127.0.0.1'] td:first-child .cloche")
+    page.wait_for_selector("[data-ip='127.0.0.1'] td:first-child .cloche[aria-pressed=true]")
+    page.click(".puce:has-text('SSH (22)') .cloche")
+    page.wait_for_selector(".puce:has-text('SSH (22)') .cloche[aria-pressed=true]")
+    assert w.bells == {"127.0.0.1": {"machine": True, "ports": [22]}}
+    page.click(".puce:has-text('wol') .cloche")
+    page.wait_for_selector(".puce:has-text('wol') .cloche[aria-pressed=false]")
+    assert next(s for s in w.subjects() if s["name"] == "wol")["quiet"]
+    web.app.watch.step()
+    page.reload()
+    page.wait_for_selector("[data-sorte=disque] >> text=En ce moment")
+    photo(page, "notif-page")
     small = web.page("admin", viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
-    small.goto(web.url + "#service")
-    small.click("text=Régler les alertes")
-    small.wait_for_selector("dialog [data-canal=mail] .canal-corps")
-    assert small.evaluate("(d => d.scrollWidth <= d.clientWidth)(document.querySelector('dialog'))")
-    photo(small, "alertes-telephone")
+    small.goto(web.url + "#notifications")
+    small.wait_for_selector(".quoi")
+    assert small.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    photo(small, "notif-telephone")
+
+
+def test_bells_in_the_address_menu(web):
+    web.app.ports.set_host("10.0.0.20", [22, 443])
+    w = web.app.watch
+    page = web.page("admin")
+    page.goto(web.url + "#reseau")
+    page.wait_for_selector("h1")
+    page.evaluate("addressMenu(200, 80, '10.0.0.20')")
+    page.wait_for_selector(".menu >> text=Choisir par où être prévenu")                       # aucun canal réglé : on y mène
+    page.click(".menu >> text=Me prévenir si elle ne répond plus")
+    page.wait_for_selector(".menu .port:has-text('Me prévenir') .cloche[aria-pressed=true]")
+    page.click(".menu [data-port='443'] .cloche")
+    page.wait_for_selector(".menu [data-port='443'] .cloche[aria-pressed=true]")
+    assert w.bells == {"10.0.0.20": {"machine": True, "ports": [443]}}
+    photo(page, "notif-menu")
+    page.click(".menu [data-port='443'] .tester")                                            # un test redessine la ligne : la cloche reste allumée
+    page.wait_for_selector(".menu [data-port='443'] .resultat:not(:has-text('test…'))")
+    assert page.locator(".menu [data-port='443'] .cloche").get_attribute("aria-pressed") == "true"
+    page.click(".menu [data-port='443'] .oter")
+    page.locator(".menu [data-port='443']").wait_for(state="detached")
+    assert w.bells == {"10.0.0.20": {"machine": True, "ports": []}}                           # plus surveillé, plus de cloche
+    page.keyboard.press("Escape")
+    guest = web.page("invite")
+    guest.goto(web.url + "#reseau")
+    guest.evaluate("addressMenu(200, 80, '10.0.0.20')")
+    guest.wait_for_selector(".menu [data-port='22']")
+    assert not guest.locator(".menu .cloche").count()
 
 
 def test_export_then_import(web, monkeypatch):
@@ -1373,7 +1430,7 @@ def test_admin_and_account_menus(web):
     page.wait_for_selector(".tuile")
     assert page.locator(".bandeau nav a").all_inner_texts() == ["Réseau"]
     page.click("#admin")
-    assert page.locator(".menu a").all_inner_texts() == ["DNS", "Proxy", "Réglages", "Fichiers", "Service", "Connexions", "Historique", "Comptes", "Configuration guidée"]
+    assert page.locator(".menu a").all_inner_texts() == ["DNS", "Proxy", "Réglages", "Fichiers", "Service", "Notifications", "Connexions", "Historique", "Comptes", "Configuration guidée"]
     assert page.locator(".menu button").all_inner_texts() == ["Adresses surveillées", "Listes de ports", "Personnaliser l'accueil", "Désactiver l'accueil", "À propos"]
     photo(page, "menu-admin")
     page.click("#admin")                                                                   # un second clic referme
@@ -1436,7 +1493,7 @@ def test_ports_from_the_right_click(web, monkeypatch):
     assert web.app.ports.hosts == {"10.0.0.20": [22, 80, 5000, 5001, 8006]}
     page.wait_for_selector(".plan .case.port-ferme[data-ip='10.0.0.20']")
     brick.click(button="right")
-    rows = page.locator(".menu .port")
+    rows = page.locator(".menu .port[data-port]")
     rows.first.wait_for()
     assert [" ".join(t.split()) for t in rows.all_inner_texts()][:2] == ["SSH 22 ouvert, 1.2 ms ×", "HTTP 80 fermé ×"]
     assert page.locator(".menu > :last-child .port, .menu > .port:last-child").count() == 1            # tout en bas du menu
@@ -1749,7 +1806,7 @@ def test_guided_setup_advanced_and_skipping_it(neuf):
     page.click("text=Continuer")
     etape(page, "Reverse proxy")
     assert web.app.presence.scope
-    page.click(".avancee >> text=Alertes")
+    page.click(".avancee >> text=Notifications")
     page.click(".guide [data-canal=webhook] >> text=Webhook")
     page.fill(".guide label.champ:has-text('Adresse du webhook') input", web.hook)
     page.click("text=Continuer")

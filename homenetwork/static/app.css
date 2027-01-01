@@ -608,3 +608,29 @@ body.lecture :is(.ecrit, td.actions > *, .reglages .lien, .enregistrer, .outils 
 .canal { border-radius: 12px; background: var(--creux); padding: .85rem 1rem; } .canal > .coche { font-weight: 600; }
 .canal-corps { display: grid; gap: 1rem; margin-top: 1rem; } .canal-corps[hidden], .canal-corps [hidden] { display: none; }
 .envois { display: grid; gap: .5rem; overflow-wrap: anywhere; }
+
+/* -- notifications ------------------------------------------------------------ */
+.suite > h2 { margin-bottom: .9rem; } .suite.premier { margin-top: 0; }
+.canaux { display: grid; gap: 1.1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
+.canal-carte header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 1.6rem; } .canal-carte { overflow-wrap: anywhere; grid-template-rows: auto 1fr auto; }
+.canal-carte h3 { display: flex; align-items: center; gap: .65rem; font-size: 1.12rem; } .canal-carte h3 .ico { color: var(--orange); width: 1.35rem; height: 1.35rem; }
+.canal-carte.coupe h3 .ico { color: var(--encre-2); } .canal-carte .marque { margin: 0 .3rem 0 0; }
+input.levier[type=checkbox] { width: 2.9rem; height: 1.65rem; border-radius: 1rem; margin: 0; justify-items: start; background: var(--voile); cursor: pointer; flex: none; }
+input.levier[type=checkbox]::before { width: 1.15rem; height: 1.15rem; margin-left: .2rem; border-radius: 50%; clip-path: none; background: var(--encre-2); transform: none; transition: transform .14s ease-out; }
+input.levier[type=checkbox]:checked { background: var(--orange); } input.levier[type=checkbox]:checked::before { background: var(--sur-orange); transform: translateX(1.2rem); }
+.quoi .croix { text-align: center; width: 8.5rem; } .quoi .croix label { display: flex; justify-content: center; cursor: pointer; padding: .2rem; } .quoi .croix label span { display: none; }
+.quoi .croix .sous { display: block; font-weight: 400; font-size: .8rem; } .quoi td.croix.coupe { opacity: .45; } .quoi td { vertical-align: middle; }
+.quoi .rubrique th { color: var(--orange); font-weight: 650; padding-top: 1.2rem; } .quoi .rubrique:hover { background: none; }
+.mesure .point { margin-right: .45rem; }
+.puces { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.puce { display: inline-flex; align-items: center; gap: .55rem; background: var(--voile); border-radius: 10px; padding-left: .7rem; overflow-wrap: anywhere; } .machines td:first-child .puce { background: none; padding: 0; }
+.cloche { display: inline-flex; align-items: center; justify-content: center; border: 0; background: none; border-radius: 9px; width: 2.5rem; height: 2.3rem; flex: none; color: var(--encre-2); cursor: pointer; }
+.cloche:hover { background: var(--voile-2); } .cloche[aria-pressed=true] { color: var(--orange); } .cloche .ico { color: inherit; }
+.vide { padding: 1.3rem 1.5rem; color: var(--encre-2); background: var(--surface); border-radius: var(--r-carte); } .sous-titre { margin: 1.5rem 0 .7rem; font-size: 1rem; }
+.machines td { vertical-align: middle; } .suite > div > .outils { margin-top: .8rem; } .suite > div > .outils > select { max-width: 24rem; } .suite > div > p.faible { margin-bottom: .8rem; max-width: 80ch; }
+.menu .cloche { display: inline-flex; width: 2.6rem; height: auto; padding: 0; justify-content: center; } .menu .cloche .ico { color: inherit; } .menu .cloche[aria-pressed=true] { color: var(--orange); } .menu .tester.seul { display: flex; }
+@media (max-width: 720px) {
+  .quoi .rubrique { padding: 1rem 1.1rem .3rem; border: 0; } .quoi .rubrique th { display: block; padding: 0; border: 0; }
+  .quoi td.croix { display: inline-block; width: auto; margin: .5rem 1.2rem 0 0; } .quoi .croix label { gap: .5rem; padding: .3rem 0; } .quoi .croix label span { display: inline; }
+  .machines td + td { margin-top: .5rem; } .menu .cloche { width: 3.2rem; }
+}
