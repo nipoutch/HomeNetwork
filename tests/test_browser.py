@@ -369,9 +369,10 @@ def test_notifications_page(web, monkeypatch):
     box = page.locator("dialog")
     box.locator("input[placeholder='https://ntfy.exemple.fr']").fill("https://ntfy.maison.lan")
     box.locator("input[placeholder=homenetwork]").fill("maison")
-    assert not box.locator("input[type=password]").is_visible()
+    assert not box.locator("[data-bwignore]").is_visible()
     box.locator("select").first.select_option("token")
-    box.locator("input[type=password]").fill("tk_secret")
+    assert box.locator("[data-bwignore]").get_attribute("type") == "text"                    # visible : on voit ce qu'on a collé, et le navigateur n'y met rien
+    box.locator("[data-bwignore]").fill("tk_" + "a" * 29)
     assert not box.locator("text=Nom du compte").is_visible()
     valider(page)
     page.click("[data-canal=mail] >> text=Configurer")
@@ -404,7 +405,7 @@ def test_notifications_page(web, monkeypatch):
     page.click("[data-canal=ntfy] .levier")
     page.wait_for_selector("[data-canal=ntfy] >> text=Rien ne part par ce canal")
     page.wait_for_selector(".quoi th.coupe:has-text('ntfy')")
-    assert w.on == ["mail"] and w.ways["ntfy"]["secret"] == "tk_secret"
+    assert w.on == ["mail"] and w.ways["ntfy"]["secret"] == "tk_" + "a" * 29
     # Pour quelles machines
     page.click("[data-ip='127.0.0.1'] td:first-child .cloche")
     page.wait_for_selector("[data-ip='127.0.0.1'] td:first-child .cloche[aria-pressed=true]")

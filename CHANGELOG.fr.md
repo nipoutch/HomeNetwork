@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md) | **Français**
 
+## 2.10.0-beta.3
+Version d'essai.
+
+- ntfy : le jeton d'accès s'affiche en clair pendant la saisie, et les gestionnaires de mots de passe n'y mettent plus celui de HomeNetwork. Un jeton incomplet est refusé tout de suite.
+- ntfy : trois messages au lieu d'un, pour un jeton inconnu, un droit d'écriture manquant ou un reverse proxy qui bloque l'accès.
+
 ## 2.10.0-beta.2
 Version d'essai.
 

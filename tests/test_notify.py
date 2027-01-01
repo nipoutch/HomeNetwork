@@ -20,6 +20,7 @@ from homenetwork import watch as W
 from homenetwork.conf import ConfError
 from homenetwork.web import create_app
 
+TOKEN = "tk_" + "a1" * 14 + "b"                     # la forme exacte de ntfy : 32 caractères
 SECRET = "mot de passé"                            # accentué : smtplib le refuserait
 EVENT = {"type": "service", "ok": False, "id": "tile:photo", "name": "photo", "title": "photo ne répond plus", "message": "photo ne répond plus : panne.", "url": "https://photo.maison.lan"}
 
@@ -231,15 +232,16 @@ def test_ntfy(watch, ntfy):
     send(watch, "ntfy", {"url": ntfy.url + "/maison", "priority": 5})                     # l'adresse du sujet, copiée telle quelle
     path, auth, m = ntfy.got.pop()
     assert path == "/" and auth is None and m == {"topic": "maison", "title": "photo ne répond plus", "message": "photo ne répond plus : panne.", "tags": ["warning"], "priority": 5, "click": "https://photo.maison.lan"}
-    send(watch, "ntfy", {"url": ntfy.url, "topic": "maison", "auth": "token", "secret": "tk_x"}, {**EVENT, "ok": True}, {**EVENT, "ok": True, "url": "https://b", "message": "é" * 4000})
+    send(watch, "ntfy", {"url": ntfy.url, "topic": "maison", "auth": "token", "secret": TOKEN}, {**EVENT, "ok": True}, {**EVENT, "ok": True, "url": "https://b", "message": "é" * 4000})
     _, auth, m = ntfy.got.pop()
-    assert auth == "Bearer tk_x" and m["priority"] == 3 and "click" not in m and len(m["message"].encode()) < 4096 and m["message"].endswith("…")
+    assert auth == "Bearer " + TOKEN and m["priority"] == 3 and "click" not in m and len(m["message"].encode()) < 4096 and m["message"].endswith("…")
     send(watch, "ntfy", {"url": ntfy.url, "topic": "maison", "auth": "password", "user": "moi", "secret": SECRET})
     assert base64.b64decode(ntfy.got.pop()[1].split()[1]).decode() == f"moi:{SECRET}"
 
 
 def test_ntfy_errors_are_explained(watch, ntfy):
-    for ntfy.code, ntfy.text, said in ((403, b"", "droit d'écriture"), (401, b"", "droit d'écriture"), (429, b"", "trop de messages"), (301, b"", "redirige"), (500, b"", "erreur 500"),
+    for ntfy.code, ntfy.text, said in ((403, b'{"code":40301}', "n'autorise pas l'écriture"), (401, b'{"code":40101}', "ce nom ou ce mot de passe"),
+                                       (401, b"<html>401", "liste d'accès du reverse proxy"), (403, b"<html>403", "adresse directe"), (429, b"", "trop de messages"), (301, b"", "redirige"), (500, b"", "erreur 500"),
                                        (200, b"<html>", "pas comme un serveur ntfy"), (200, b"[]", "pas comme un serveur ntfy")):
         with pytest.raises(ConfError, match=said):
             send(watch, "ntfy", {"url": ntfy.url, "topic": "maison"})
@@ -247,6 +249,17 @@ def test_ntfy_errors_are_explained(watch, ntfy):
                 {"auth": "password", "secret": "x"}):
         with pytest.raises(ConfError):
             N.Ntfy.clean({"url": "https://x", "topic": "maison", **bad}, {})
+
+
+def test_ntfy_token(watch, ntfy):
+    x = {"url": ntfy.url, "topic": "maison", "auth": "token"}
+    assert N.Ntfy.clean({**x, "secret": f" {TOKEN}\t"}, {})["secret"] == TOKEN                          # collé avec un espace
+    for bad in ("motdepasse-de-homenetwork", TOKEN[:-1], TOKEN + "x"):
+        with pytest.raises(ConfError, match=f"32 caractères, celui-ci en a {len(bad)}"):
+            N.Ntfy.clean({**x, "secret": bad}, {})
+    ntfy.code, ntfy.text = 401, b'{"code":40101,"http":401,"error":"unauthorized"}'
+    with pytest.raises(ConfError, match="ne connaît pas ce jeton"):
+        send(watch, "ntfy", {**x, "secret": TOKEN})
 
 
 # -- plusieurs canaux --------------------------------------------------------------------
@@ -271,11 +284,11 @@ def test_a_broken_channel_does_not_hold_the_others(tmp_path, ntfy, smtp):
 
 def test_switched_off_keeps_its_settings(tmp_path, ntfy):
     w = make(tmp_path)
-    w.save({"ntfy": {"on": True, "url": ntfy.url, "topic": "maison", "auth": "token", "secret": "tk_x"}, "webhook": {"on": True, "url": "http://10.0.0.1/a"}}, ["service"])
+    w.save({"ntfy": {"on": True, "url": ntfy.url, "topic": "maison", "auth": "token", "secret": TOKEN}, "webhook": {"on": True, "url": "http://10.0.0.1/a"}}, ["service"])
     w.queue = [{"to": "ntfy", "message": {}, "at": time.time(), "next": 9e9, "tries": 0}]
     w.save({"ntfy": {"on": False, "url": "n'importe quoi"}, "webhook": {"on": False, "url": ""}}, ["service"])
     w = make(tmp_path)
-    assert not w.active and not w.queue and w.ways["ntfy"]["secret"] == "tk_x" and w.ways["webhook"] == {"url": "http://10.0.0.1/a"}
+    assert not w.active and not w.queue and w.ways["ntfy"]["secret"] == TOKEN and w.ways["webhook"] == {"url": "http://10.0.0.1/a"}
     w.save({"ntfy": {"on": True, "url": ntfy.url, "topic": "maison", "auth": "token", "secret": ""}}, ["service"])
     assert w.on == ["ntfy"]
     with pytest.raises(ConfError):
@@ -322,15 +335,15 @@ def test_secrets_stay_on_the_server(tmp_path, ntfy, smtp):
     app.users.create("admin", "motdepasse-essai", "admin")
     c, head = app.test_client(), {"X-Requested-With": "homenetwork"}
     c.post("/api/login", json={"user": "admin", "password": "motdepasse-essai"}, headers=head)
-    mail, token = smtp.settings(), {"url": ntfy.url, "topic": "maison", "auth": "token", "secret": "tk_secret"}
+    mail, token = smtp.settings(), {"url": ntfy.url, "topic": "maison", "auth": "token", "secret": TOKEN}
     r = c.post("/api/alerts", json={"channels": {"mail": {"on": True, **mail}, "ntfy": {"on": True, **token}}, "kinds": ["service"]}, headers=head)
     assert r.status_code == 200 and r.json["channels"]["mail"]["secret"] is True
     for path in ("alerts", "setup", "state"):
         text = c.get("/api/" + path).get_data(as_text=True)
-        assert "tk_secret" not in text and "mot de pass" + "\\u00e9" not in text and SECRET not in text
+        assert TOKEN not in text and "mot de pass" + "\\u00e9" not in text and SECRET not in text
     again = lambda channel, **x: c.post("/api/alerts/test", json={"channel": channel, "settings": {**(mail if channel == "mail" else token), "secret": "", **x}}, headers=head)  # noqa: E731
     assert again("mail").status_code == 200 and again("ntfy").status_code == 200                   # même serveur : le secret gardé sert
-    assert len(smtp.got) == 1 and ntfy.got[0][1] == "Bearer tk_secret"
+    assert len(smtp.got) == 1 and ntfy.got[0][1] == "Bearer " + TOKEN
     for channel, other in (("mail", {"host": "127.0.0.1"}), ("mail", {"security": "none"}), ("mail", {"user": "autre"}), ("ntfy", {"url": "http://10.0.0.66"}), ("ntfy", {"auth": "password", "user": "x"})):
         r = again(channel, **other)
         assert r.status_code == 400 and "Donnez" in r.json["error"], other                          # il ne part pas ailleurs

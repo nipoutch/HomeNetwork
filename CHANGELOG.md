@@ -2,6 +2,12 @@
 
 **English** | [Français](CHANGELOG.fr.md)
 
+## 2.10.0-beta.3
+Beta version.
+
+- ntfy: the access token is shown in clear while you enter it, and password managers no longer fill it with the HomeNetwork password. An incomplete token is refused at once.
+- ntfy: three messages instead of one, for an unknown token, a missing write permission or a reverse proxy that blocks access.
+
 ## 2.10.0-beta.2
 Beta version.
 

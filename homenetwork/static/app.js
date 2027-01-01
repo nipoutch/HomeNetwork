@@ -3222,7 +3222,7 @@ const CHANNEL_TITLE = { ntfy: () => "ntfy", mail: () => _("E-mail"), webhook: ()
 /** Les canaux d'alerte : une case ouvre les réglages de chacun, qui s'essaient sans être enregistrés. `only` : un seul canal, sans case. Sert à la page Notifications et à la configuration guidée. */
 function alertFields(a, only = "") {
   const line = (value, props) => h("input", { value: value === undefined || value === null ? "" : String(value), autocomplete: "off", spellcheck: "false", ...props });
-  const secret = (known) => h("input", { type: "password", autocomplete: "new-password", placeholder: known ? _("Inchangé") : "" });
+  const secret = (known) => h("input", { type: "password", autocomplete: "new-password", "data-bwignore": "true", "data-1p-ignore": "true", "data-lpignore": "true", placeholder: known ? _("Inchangé") : "" });      // un gestionnaire de mots de passe y mettrait celui de HomeNetwork
   const pick = (value, options) => h("select", {}, options.map(([id, label]) => h("option", { value: id, selected: String(id) === String(value) }, label)));
   const row = (...kids) => h("div", { class: "deux" }, kids);
   const { ntfy: n, mail: m, webhook: w } = a.channels;
@@ -3233,8 +3233,8 @@ function alertFields(a, only = "") {
       const auth = pick(n.auth, [["none", _("Aucune")], ["token", _("Jeton d'accès")], ["password", _("Nom et mot de passe")]]);
       const priority = pick(n.priority, [[3, _("Normale")], [4, _("Haute")], [5, _("Urgente")]]);
       const userRow = field(_("Nom du compte"), user), keyRow = field("", key), label = keyRow.firstChild;
-      const draw = () => { userRow.hidden = auth.value !== "password"; keyRow.hidden = auth.value === "none"; label.textContent = auth.value === "token" ? _("Jeton d'accès") : _("Mot de passe"); };
-      auth.addEventListener("change", draw);
+      const draw = () => { userRow.hidden = auth.value !== "password"; keyRow.hidden = auth.value === "none"; key.type = auth.value === "token" ? "text" : "password"; key.autocomplete = auth.value === "token" ? "off" : "new-password"; label.textContent = auth.value === "token" ? _("Jeton d'accès") : _("Mot de passe"); };
+      auth.addEventListener("change", () => { key.value = ""; draw(); });
       draw();
       return { data: () => ({ url: url.value, topic: topic.value, auth: auth.value, user: user.value, secret: key.value, priority: +priority.value }), body: [
         row(field(_("Adresse du serveur"), url, _("Son adresse directe marche même si le reverse proxy est en panne.")), field(_("Sujet"), topic, _("Celui auquel votre téléphone est abonné."))),

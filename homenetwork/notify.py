@@ -156,9 +156,11 @@ class Ntfy:
         except (TypeError, ValueError):
             out["priority"] = 4
         if auth != "none":
-            out["secret"] = _secret({**x, **out}, old, "secret", ("url", "auth", "user"))
+            out["secret"] = _secret({**x, **out, "secret": str(x.get("secret") or "").strip() if auth == "token" else x.get("secret")}, old, "secret", ("url", "auth", "user"))
             if not out["secret"]:
                 raise ConfError(T("Donnez le jeton d'accès ntfy.") if auth == "token" else T("Donnez le mot de passe du compte ntfy."))
+            if auth == "token" and not re.fullmatch(r"tk_[-_A-Za-z0-9]{29}", out["secret"]):
+                raise ConfError(T("Ce n'est pas un jeton ntfy : il commence par « tk_ » et compte 32 caractères, celui-ci en a {0}. Votre navigateur a peut-être rempli le champ à votre place.", len(out["secret"])))
             if auth == "password" and not out["user"]:
                 raise ConfError(T("Donnez le nom du compte ntfy."))
         return out
@@ -189,7 +191,16 @@ class Ntfy:
             raise ConfError(T("Ce mot de passe ou ce jeton contient des caractères impossibles."))
         status, answer = _post(x["url"] + "/", ip, data, head)
         if status in (401, 403):
-            raise ConfError(T("ntfy refuse la publication sur « {0} » ({1}). Vérifiez le jeton ou le compte, et son droit d'écriture sur ce sujet.", x["topic"], status))
+            try:
+                own = json.loads(answer)["code"] // 100 == status      # 40101, 40301 : c'est bien ntfy qui parle, pas un reverse proxy devant lui
+            except (ValueError, KeyError, TypeError):
+                own = False
+            if not own:
+                raise ConfError(T("{0} demande un mot de passe avant ntfy : sans doute une liste d'accès du reverse proxy. Utilisez l'adresse directe de ntfy.", host) if status == 401
+                                else T("{0} refuse l'accès (403). S'il est derrière une liste d'accès, utilisez son adresse directe.", host))
+            if status == 401:
+                raise ConfError(T("ntfy ne connaît pas ce jeton. Recollez-le en entier, ou créez-en un autre avec « ntfy token add ».") if x["auth"] == "token" else T("ntfy refuse ce nom ou ce mot de passe."))
+            raise ConfError(T("ntfy n'autorise pas l'écriture sur le sujet « {0} ». Donnez ce droit au compte avec « ntfy access ».", x["topic"]))
         if status == 429:
             raise ConfError(T("ntfy reçoit trop de messages de ce serveur, et fait attendre."))
         _answer(host, status)
