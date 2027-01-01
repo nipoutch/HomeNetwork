@@ -144,17 +144,22 @@ The test opens a TCP connection from this server and closes it, as often as the 
 a firewall). UDP is not tested: an open UDP port usually says nothing. 50 ports per address, 1000 in all. Ports are tied to the IP address: for a machine on a dynamic lease,
 fix its address first.
 
+When a monitored port stops responding, its cell turns red on the map, and after thirty seconds a red banner appears on every page; stripes mean that the whole machine is silent. “Hide” removes
+the banner in this browser until this outage ends. Neither a channel nor a bell is needed.
+
 ## Notifications
 
-“Administration” menu, “Notifications”. The page follows three questions:
+“Administration” menu, “Notifications”. The page follows four questions:
 
 - **How**: three channels, to be used alone or together. Each one can be tried before it is saved, and a failure of one does not hold the others. Its switch cuts everything sent
   through it, without losing its settings;
 - **About what**: a table, one row per event and one column per channel. It covers dnsmasq, the upstream DNS servers, a DHCP range almost full, another DHCP server, address conflicts,
   the disk, the memory and the restart of this server, new versions, machines, ports, services, reverse proxies and certificates;
-- **For which machines**: one bell per machine, per monitored port and per service. The same bells are in the right-click menu of an address.
+- **After how long**: the common delay before an outage is announced. A shorter interruption goes unreported, and so does its end;
+- **For which machines**: one bell per machine, per monitored port and per service. Next to it, the clock sets an individual delay; without its own, a port follows its machine, then the
+  common delay. Bells and clocks are also in the details of an address and in its right-click menu.
 
-The chosen machines and ports are tested every minute, and an outage is only announced after the second failure. When a monitored machine is silent, its ports are not announced one by
+The chosen machines and ports are tested every minute, and an outage is only announced after the second failure. The delay is counted from the first one. It does not apply to a dnsmasq stop, announced right away, nor to measurements such as the disk. When a monitored machine is silent, its ports are not announced one by
 one; when it comes back, they have three minutes to start again. Looking for another DHCP server sends a real request on the network, once an hour, without ever taking an address;
 unticking its row stops it.
 

@@ -79,7 +79,9 @@ def pool(conf: Config, leases: list[dict], now: float, was_bad: bool = False) ->
 
 
 def upstream(conf: Config, own: set[str]) -> list[tuple[str, int]]:
-    """Serveurs DNS auxquels dnsmasq transmet ce qu'il ne connaît pas."""
+    """Serveurs DNS auxquels dnsmasq transmet ce qu'il ne connaît pas. Lui-même n'en est pas un ; un autre programme de cette machine, sur un autre port, oui."""
+    port = conf.first("port") or ""
+    mine = int(port) if port.isdigit() else 53
     found = []
     for ln in conf.get("server"):
         addr = C.parse_server(ln)
@@ -92,7 +94,7 @@ def upstream(conf: Config, own: set[str]) -> list[tuple[str, int]]:
                 found += [(r.split()[1].split("%")[0], 53) for r in f if r.startswith("nameserver") and len(r.split()) > 1]
         except OSError:
             pass
-    return [x for x in dict.fromkeys(found) if x[0] not in own and not x[0].startswith("127.") and x[0] != "::1"]
+    return [x for x in dict.fromkeys(found) if x[1] != mine or x[0] not in own and not x[0].startswith("127.") and x[0] != "::1"]
 
 
 def internet_dns(servers: list[tuple[str, int]], ask=dnsquery.query) -> tuple[bool, int, str]:

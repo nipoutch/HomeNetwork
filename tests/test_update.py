@@ -234,6 +234,79 @@ def test_broken_beta_gives_the_data_back(up, tmp_path):
     assert not last["ok"] and "a été remise." in last["error"] and HERE in installed(up) and notes.read_text() == '{"avant": 1}'
 
 
+def job_of(tmp_path, back=False):
+    """Un remplacement de toutes pièces, et un faux service qui note s'il tourne."""
+    update, code, state = tmp_path / "state" / "update", tmp_path / "opt" / "homenetwork", tmp_path / "state"
+    for folder, mark in ((code, "avant"), (update / "ready" / "homenetwork", "après")):
+        folder.mkdir(parents=True)
+        (folder / "marque").write_text(mark)
+        (folder / "systemd.service").write_text(mark)
+    (tmp_path / "unit").write_text("avant")
+    (state / "notes.json").write_text("avant")
+    (update / "job.json").write_text(json.dumps({"app_dir": str(tmp_path / "opt"), "unit_file": str(tmp_path / "unit"), "app_service": "h", "systemctl": "true", "journalctl": "true", "listen": "127.0.0.1", "port": 1,
+                                                 "state_dir": str(state), "source": str(update / "ready"), "version": "9.1.0-beta.1", "old": HERE, "lang": "fr", "back": back, "keep": True}))
+
+    class Service:
+        runs = True
+
+        def stop(self):
+            self.runs = False
+
+        def restart(self):
+            self.runs = True
+
+        def journal(self, *a, **k):
+            return ""
+        forgive = stop
+    return update, code, state, Service()
+
+
+@pytest.mark.parametrize("full", ["copy_data", "copytree", "put"])
+def test_full_disk(tmp_path, monkeypatch, full):
+    """Plus de place, à n'importe quel moment : l'interface repart, avec son code et ses données d'avant, et dit pourquoi."""
+    from homenetwork import update as U
+    update, code, state, service = job_of(tmp_path)
+    monkeypatch.setattr(U, "interface", lambda job: service)
+    monkeypatch.setattr(U, "reload", lambda job: None)
+    monkeypatch.setattr(U, "_answers", lambda job, version, *a: version == HERE)
+    monkeypatch.setattr(U.time, "sleep", lambda s: None)
+    real = shutil.copytree
+
+    def no_room(*a, **k):
+        raise OSError(28, "No space left on device")
+    if full == "copy_data":
+        monkeypatch.setattr(U, "copy_data", no_room)
+    elif full == "copytree":                       # dès la toute première copie, et toutes les suivantes
+        monkeypatch.setattr(U.shutil, "copytree", no_room)
+    else:                                          # seulement en posant le nouveau code
+        monkeypatch.setattr(U.shutil, "copytree", lambda a, b, *x, **k: no_room() if str(b).endswith(".new") and "opt" in str(b) else real(a, b, *x, **k))
+    assert not U.apply_job(str(update / "job.json"))
+    assert service.runs and (code / "marque").read_text() == "avant" and (state / "notes.json").read_text() == "avant" and (tmp_path / "unit").read_text() == "avant"
+    last = json.loads((update / "last.json").read_text())
+    assert not last["ok"] and "No space left" in last["error"] and "a été remise" in last["error"]
+    assert sorted(os.listdir(tmp_path / "opt")) == ["homenetwork"]
+
+
+def test_data_survives_a_full_disk(tmp_path, monkeypatch):
+    from homenetwork import update as U
+    kept, state = tmp_path / "kept", tmp_path / "state"
+    kept.mkdir()
+    state.mkdir()
+    (kept / "a").write_text("gardé")
+    (state / "a").write_text("en place")
+
+    def no_room(a, b, **k):
+        os.mkdir(b)
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(U.shutil, "copytree", no_room)
+        with pytest.raises(OSError):
+            U.put_data(str(kept), str(state))
+    assert os.listdir(state) == ["a"] and (state / "a").read_text() == "en place"
+    U.put_data(str(kept), str(state))
+    assert (state / "a").read_text() == "gardé" and os.listdir(state) == ["a"] and os.listdir(kept) == ["a"]
+
+
 def test_broken_second_beta(up, monkeypatch, tmp_path):
     """Entre deux versions d'essai aussi, et la stable gardée ne bouge pas."""
     up.hub.all, up.hub.archive = ["9.1.0-beta.1"], archive("9.1.0-beta.1")

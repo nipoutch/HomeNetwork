@@ -110,9 +110,10 @@ class Ports:
             for key, (state, ms) in zip(todo, found):
                 if key[1] in self.hosts.get(key[0], ()):           # retiré pendant le test
                     old = self.results.get(key)
-                    self.results[key] = {"state": state, "ms": ms, "at": now, "since": old["since"] if old and old["state"] == state else now}
+                    self.results[key] = {"state": state, "ms": ms, "at": now, "since": old["since"] if old and old["state"] == state else now,
+                                         "down": 0 if state == "open" else old and old["down"] or now}
 
     def status(self) -> dict[str, list[dict]]:
         with self.lock:
-            return {ip: [{"port": p, "name": T(KNOWN.get(p, "")), **self.results.get((ip, p), {"state": "", "ms": None, "at": 0, "since": 0})} for p in ports]
+            return {ip: [{"port": p, "name": T(KNOWN.get(p, "")), **self.results.get((ip, p), {"state": "", "ms": None, "at": 0, "since": 0, "down": 0})} for p in ports]
                     for ip, ports in self.hosts.items()}

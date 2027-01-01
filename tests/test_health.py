@@ -47,6 +47,9 @@ def test_upstream(tmp_path):
     c = conf(tmp_path, f"server=1.1.1.1\nserver=/lan/10.0.0.9\nserver=9.9.9.9#5353\nserver=10.0.0.2\nresolv-file={tmp_path}/r\n")
     assert H.upstream(c, {"10.0.0.2"}) == [("1.1.1.1", 53), ("9.9.9.9", 5353), ("192.168.1.1", 53)]
     assert H.upstream(conf(tmp_path, "no-resolv\nserver=1.1.1.1\n"), set()) == [("1.1.1.1", 53)]
+    # Unbound ou un autre résolveur sur cette machine compte ; dnsmasq lui-même, non.
+    assert H.upstream(conf(tmp_path, "no-resolv\nserver=127.0.0.1#5335\nserver=127.0.0.1\n"), set()) == [("127.0.0.1", 5335)]
+    assert H.upstream(conf(tmp_path, "port=5353\nno-resolv\nserver=127.0.0.1#5353\nserver=127.0.0.1\n"), set()) == [("127.0.0.1", 53)]
 
     def ask(name, typ, server, port, timeout):
         if server == "a":
@@ -144,6 +147,64 @@ def test_a_silent_machine_speaks_for_its_ports(net, monkeypatch):
     assert net.go()["ntfy"] == ["port:a:22+"]
 
 
+def test_a_silent_machine_within_its_delay(net, monkeypatch):
+    """Revenue avant d'avoir été annoncée, elle laisse quand même à ses ports le temps de redémarrer."""
+    now = clock(monkeypatch)
+    net.w.delay("machine:a", 10)
+    net.w.delay("port:a:22", 0)
+    net.ok.update({"machine:a": False, "port:a:22": False})
+    assert net.go() == {}
+    now[0] += 300
+    net.ok["machine:a"] = True
+    assert net.go() == {} and net.go() == {}
+    now[0] += W.CALM + 5
+    assert net.go()["ntfy"] == ["port:a:22-"]
+    assert "depuis 3 min" in net.w.queue[0]["message"]["message"]                 # compté depuis le retour de la machine, pas depuis sa chute
+
+
+def clock(monkeypatch):
+    now = [time.time()]
+    monkeypatch.setattr(W.time, "time", lambda: now[0])
+    return now
+
+
+def test_delays(net, monkeypatch, tmp_path):
+    """Le délai du port, sinon celui de sa machine, sinon le délai commun. Une coupure plus courte passe sous silence."""
+    now = clock(monkeypatch)
+    net.ok["dnsmasq"] = True
+    net.go()
+    net.w.delay("", 5)
+    net.ok.update({"port:a:22": False, "dnsmasq": False})
+    assert net.go()["ntfy"] == ["dnsmasq-"]         # celui-là n'attend jamais
+    now[0] += 240
+    net.ok["port:a:22"] = True
+    assert net.go() == {}                           # quatre minutes : ni panne, ni retour
+    net.ok["port:a:22"] = False
+    assert net.go() == {}
+    now[0] += 240
+    assert net.go() == {}
+    net.w = net.make()                              # un redémarrage de HomeNetwork ne relance pas le délai
+    assert net.w.waits == {"": 5}
+    net.w.ways, net.w.on = {"webhook": {}, "ntfy": {"url": "http://y"}, "mail": {}}, ["ntfy"]
+    now[0] += 58                                    # les passages ne tombent pas à la seconde près
+    assert net.go()["ntfy"] == ["port:a:22-"] and "ne répond plus depuis 5 min : mesure." in net.w.queue[0]["message"]["message"]
+    now[0] += 3600
+    net.ok["port:a:22"] = True
+    assert net.go()["ntfy"] == ["port:a:22+"] and "après 1 h 05 de panne" in net.w.queue[0]["message"]["message"]      # la vraie durée, attente comprise
+    port = {"id": "port:a:22", "kind": "port", "under": "machine:a"}
+    net.w.delay("machine:a", 30)
+    assert net.w.wait_of(port) == 1800
+    net.w.delay("port:a:22", 0)
+    assert net.w.wait_of(port) == 0 and net.w.wait_of({"id": "proxy:1", "kind": "proxy"}) == 300 and net.w.wait_of({"id": "disque", "kind": "disque"}) == 0
+    net.w.trim("a", [80])
+    assert net.w.waits == {"": 5, "machine:a": 30}
+    net.w.delay("machine:a", None)
+    assert json.loads((tmp_path / "alerts.json").read_text())["waits"] == {"": 5}
+    for bad in (-1, 1441, "x"):
+        with pytest.raises(ConfError):
+            net.w.delay("", bad)
+
+
 def test_what_cannot_be_measured_is_not_announced(net):
     net.ok["memoire"] = None
     net.first.add("memoire")
@@ -197,6 +258,25 @@ def test_bells(tmp_path, monkeypatch):
     assert not good and why == "la machine refuse la connexion"
     assert "dhcp" not in mine                       # ce serveur ne distribue rien : on ne cherche pas de rival
     page = c.get("/api/alerts/page").json
+    # Délais : commun, machine, port ; et ce que le bandeau montre.
+    assert post("alerts/wait", {"minutes": 5}).json["waits"] == {"": 5}
+    post("alerts/wait", {"ip": "127.0.0.1", "minutes": 30})
+    assert post("alerts/wait", {"ip": "127.0.0.1", "port": port, "minutes": 0}).json["waits"] == {"": 5, "machine:127.0.0.1": 30, f"port:127.0.0.1:{port}": 0}
+    assert post("alerts/wait", {"ip": "127.0.0.1", "port": 9, "minutes": 1}).status_code == post("alerts/wait", {"service": "x", "minutes": 1}).status_code == 400
+    assert c.get("/api/address/127.0.0.1").json["waits"][""] == 5
+    guest = app.test_client()
+    post("login", {"user": "invite", "password": "motdepasse-essai"}, guest)
+    assert post("alerts/wait", {"minutes": 1}, guest).status_code == 403 and guest.get("/api/address/127.0.0.1").json["waits"] is None
+    app.ports.check()
+    assert c.get("/api/presence").json["faults"] == {"127.0.0.1": "port"} and c.get("/api/state").json["faults"] == []      # trop récent pour le bandeau
+    app.ports.results["127.0.0.1", port]["down"] -= 60
+    fault, = c.get("/api/state").json["faults"]
+    assert (fault["ip"], fault["port"], fault["name"]) == ("127.0.0.1", port, "nas (127.0.0.1)") and 59 < fault["for"] < 90
+    app.presence.hosts["127.0.0.1"] = {"up": False, "since": time.time() - 90, "ms": None, "macs": []}
+    assert [x["port"] for x in c.get("/api/state").json["faults"]] == [0]         # la machine est muette : elle parle pour ses ports
+    app.watch.forget("127.0.0.1")
+    assert app.watch.bells == {"127.0.0.1": {"machine": False, "ports": [port]}} and "machine:127.0.0.1" not in app.watch.waits
+    app.watch.ring("127.0.0.1", 0, True)
     assert page["machines"][0]["name"] == "nas (127.0.0.1)" and page["machines"][0]["on"] and page["machines"][0]["ports"][0]["on"]
     assert c.get("/api/address/127.0.0.1").json["bell"] == {"machine": True, "ports": [port]}
     post("ports/host", {"ip": "127.0.0.1", "ports": []})

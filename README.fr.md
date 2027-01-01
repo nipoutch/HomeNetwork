@@ -152,17 +152,22 @@ Le test ouvre une connexion TCP depuis ce serveur et la referme, à la même fr�
 rien ne répond (machine éteinte ou pare-feu). L'UDP n'est pas testé : un port UDP ouvert ne répond en général rien. 50 ports par adresse, 1000 en tout.
 Les ports sont attachés à l'adresse IP : pour une machine en bail dynamique, fixez d'abord son adresse.
 
+Quand un port surveillé ne répond plus, sa case devient rouge sur le plan et un bandeau rouge s'affiche sur toutes les pages au bout de trente secondes ; des rayures indiquent que c'est toute
+la machine qui est muette. « Masquer » retire le bandeau sur ce navigateur jusqu'à la fin de cette panne. Ni canal ni cloche ne sont nécessaires.
+
 ## Notifications
 
-Menu « Administration », « Notifications ». La page suit trois questions :
+Menu « Administration », « Notifications ». La page suit quatre questions :
 
 - **Par où** : trois canaux, à utiliser seuls ou ensemble. Chacun s'essaie avant d'être enregistré, et la panne de l'un ne retient pas les autres. Son interrupteur coupe tout ce qui
   part par lui, sans perdre ses réglages ;
 - **Pour quoi** : un tableau, une ligne par événement et une colonne par canal. Il couvre dnsmasq, les serveurs DNS en amont, la plage DHCP presque pleine, un autre serveur DHCP,
   les conflits d'adresse, le disque, la mémoire et le redémarrage de ce serveur, les nouvelles versions, les machines, les ports, les services, les reverse proxies et les certificats ;
-- **Pour quelles machines** : une cloche par machine, par port surveillé et par service. Les mêmes cloches sont dans le menu du clic droit d'une adresse.
+- **Au bout de combien de temps** : le délai commun avant d'annoncer une panne. Une coupure plus courte passe sous silence, son retour aussi ;
+- **Pour quelles machines** : une cloche par machine, par port surveillé et par service. À côté, l'horloge donne un délai particulier ; sans le sien, un port suit sa machine, puis le délai
+  commun. Cloches et horloges sont aussi dans la fiche d'une adresse et dans le menu de son clic droit.
 
-Machines et ports choisis sont testés chaque minute, et une panne n'est annoncée qu'au deuxième échec. Quand une machine surveillée est muette, ses ports ne sont pas annoncés un par un ;
+Machines et ports choisis sont testés chaque minute, et une panne n'est annoncée qu'au deuxième échec. Le délai est compté depuis le premier. Il ne vaut ni pour l'arrêt de dnsmasq, annoncé tout de suite, ni pour les mesures comme le disque. Quand une machine surveillée est muette, ses ports ne sont pas annoncés un par un ;
 à son retour, ils ont trois minutes pour repartir. La recherche d'un autre serveur DHCP envoie une vraie demande sur le réseau, une fois par heure, sans jamais prendre d'adresse ; décocher
 sa ligne l'arrête.
 

@@ -2,6 +2,17 @@
 
 **English** | [Français](CHANGELOG.fr.md)
 
+## 2.10.0-beta.4
+Beta version.
+
+- Notifications: a delay before an outage is announced, common, then individual for a machine, a port or a service (the clock next to the bell).
+- A monitored port stops responding: its cell turns red on the map, and a red banner appears on every page. A monitored machine that is silent has stripes.
+- Bells and delays can also be set in the details of an address.
+- Update on a full disk: the interface could stay stopped, and going back to the stable version could lose data. Everything is now copied before it is replaced.
+- Alerts: the length of an outage is counted from the first failure, and a DNS resolver installed on this server, such as Unbound, is monitored too.
+- Deleting a free address also removes its bell. Alerts name a device after its fixed lease, even if it has not shown up yet.
+- Notifications page: a “false” was displayed when there was no machine left to add.
+
 ## 2.10.0-beta.3
 Beta version.
 

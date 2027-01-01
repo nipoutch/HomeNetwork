@@ -351,13 +351,28 @@ def copy_data(state: str, folder: str) -> None:
             shutil.copy2(full, target, follow_symlinks=False)
 
 
-def put_data(folder: str, state: str) -> None:
-    """Remet des données gardées par copy_data, et retire celles que la version stable ne connaît pas."""
+def put_data(folder: str, state: str, move: bool = False) -> None:
+    """Remet des données gardées par copy_data, et retire celles que la version stable ne connaît pas.
+
+    Tout est recopié à côté avant d'effacer quoi que ce soit : un disque plein laisse les données en place. « move » : la copie
+    ne resservira pas, on la déplace, ce qui ne demande pas de place.
+    """
+    fresh = folder
+    if not move:
+        fresh = os.path.join(state, "donnees.tmp")
+        shutil.rmtree(fresh, ignore_errors=True)
+        try:
+            shutil.copytree(folder, fresh, symlinks=True)
+        except OSError:
+            shutil.rmtree(fresh, ignore_errors=True)
+            raise
     for name in os.listdir(state):
-        if name not in STAY:
-            full = os.path.join(state, name)
+        full = os.path.join(state, name)
+        if name not in STAY and full != fresh:
             shutil.rmtree(full) if os.path.isdir(full) and not os.path.islink(full) else os.unlink(full)
-    shutil.copytree(folder, state, symlinks=True, dirs_exist_ok=True)
+    for name in os.listdir(fresh):
+        os.rename(os.path.join(fresh, name), os.path.join(state, name))
+    os.rmdir(fresh)
 
 
 def apply_job(path: str, timeout: float = 25) -> bool:
@@ -366,16 +381,26 @@ def apply_job(path: str, timeout: float = 25) -> bool:
     update_dir = os.path.dirname(path)
     code, unit = os.path.join(job["app_dir"], NAME), job["unit_file"]
     old, service = os.path.join(update_dir, "replaced"), interface(job)
+    aside = code + ".old"
     stable, state, saved = os.path.join(update_dir, "stable"), job["state_dir"], ""      # saved : données à remettre si la nouvelle version échoue
 
     def put(folder: str) -> None:
         fresh = code + ".new"
         shutil.rmtree(fresh, ignore_errors=True)
         shutil.copytree(os.path.join(folder, NAME), fresh, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.rmtree(code, ignore_errors=True)
+        shutil.rmtree(aside, ignore_errors=True)
+        os.rename(code, aside)             # gardé à côté : le remettre ne demande pas de place sur le disque
         os.rename(fresh, code)
         kept = os.path.join(folder, f"{NAME}.service")      # version qu'on remet : son unité a été gardée à côté
         shutil.copyfile(kept if os.path.isfile(kept) else os.path.join(code, UNIT), unit)
+
+    def put_back() -> None:
+        """Remet le code d'avant, s'il a été remplacé."""
+        shutil.rmtree(code + ".new", ignore_errors=True)
+        if os.path.isdir(aside):
+            shutil.rmtree(code, ignore_errors=True)
+            os.rename(aside, code)
+            shutil.copyfile(os.path.join(old, f"{NAME}.service"), unit)
 
     def restart() -> None:
         reload(job)
@@ -385,10 +410,11 @@ def apply_job(path: str, timeout: float = 25) -> bool:
     time.sleep(0.8)                        # laisse partir la réponse HTTP vers le navigateur
     error, start = "", time.time()
     shutil.rmtree(old, ignore_errors=True)
-    os.makedirs(old)
-    shutil.copytree(code, os.path.join(old, NAME), ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copyfile(unit, os.path.join(old, f"{NAME}.service"))
+    shutil.rmtree(aside, ignore_errors=True)
     try:
+        os.makedirs(old)
+        shutil.copytree(code, os.path.join(old, NAME), ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copyfile(unit, os.path.join(old, f"{NAME}.service"))
         if job["back"] or is_beta(job["version"]):
             service.stop()                 # personne n'écrit pendant la copie
             copy_data(state, os.path.join(old, "data"))
@@ -412,15 +438,22 @@ def apply_job(path: str, timeout: float = 25) -> bool:
     log = ""
     if error:
         log = service.journal(30, dates=False)
-        if saved:                          # elle a pu les changer avant d'échouer
-            service.stop()
-            put_data(saved, state)
+        shutil.rmtree(stable + ".new", ignore_errors=True)      # une copie inachevée prend peut-être la place qui manque
         again = time.time()
-        put(old)
-        restart()
+        try:
+            if saved and os.path.isdir(aside):      # la nouvelle version a tourné : elle a pu les changer
+                service.stop()
+                put_data(saved, state, move=True)
+            elif saved and job["back"]:             # arrêté entre les données et le code
+                put_data(saved, state, move=True)
+            put_back()
+        except OSError as e:
+            log += f"\n{e}"
+        restart()                          # quoi qu'il arrive, l'interface ne reste pas arrêtée
         error += " " + (T("La version {0} a été remise.", job['old']) if _answers(job, job["old"], again, timeout) else T("La version {0} a été remise, mais elle ne répond pas non plus.", job['old']))
     else:
         previous = os.path.join(update_dir, "previous")
+        shutil.rmtree(aside, ignore_errors=True)
         shutil.rmtree(previous, ignore_errors=True)
         os.rename(old, previous)
         if not is_beta(job["version"]):    # de retour sur une stable : rien à garder
@@ -429,10 +462,10 @@ def apply_job(path: str, timeout: float = 25) -> bool:
             write_private(os.path.join(update_dir, "channel.json"), json.dumps({"channel": "stable"}))
             if os.path.exists(seen := os.path.join(update_dir, "latest.json")):
                 os.unlink(seen)
-    write_private(os.path.join(update_dir, "last.json"), json.dumps(
-        {"time": time.time(), "ok": not error, "from": job["old"], "to": job["version"], "error": error, "log": log}))
     for name in ("ready", "replaced"):
         shutil.rmtree(os.path.join(update_dir, name), ignore_errors=True)
+    write_private(os.path.join(update_dir, "last.json"), json.dumps(
+        {"time": time.time(), "ok": not error, "from": job["old"], "to": job["version"], "error": error, "log": log}))
     return not error
 
 

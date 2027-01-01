@@ -7,7 +7,8 @@ Une fois par minute, dans un fil à part :
   2. dnsmasq et les reverse proxies sont interrogés de la même façon ;
   3. ce qui a changé depuis la dernière annonce part par chaque canal réglé (webhook, ntfy, e-mail), en un seul message par passage.
 
-Une panne n'est annoncée qu'au deuxième échec de suite. Au premier passage, ce qui est déjà en panne ne
+Une panne n'est annoncée qu'au deuxième échec de suite, et après le délai choisi (« waits »), compté depuis le premier échec. Une
+coupure plus courte n'est pas annoncée, son retour non plus. Au premier passage, ce qui est déjà en panne ne
 déclenche rien : on ne signale que les changements.
 """
 from __future__ import annotations
@@ -61,6 +62,8 @@ GROUPS = [
 KINDS = {k: label for _, rows in GROUPS for k, label, _ in rows}
 LATER = ("connexion", "version", "amont", "plage", "dhcp", "conflit", "disque", "memoire", "redemarrage", "machine", "port")      # arrivées après la 2.2.0
 ONCE = 7 * DAY                 # un conflit d'adresse qui va et vient ne se redit pas avant une semaine
+DELAYED = ("machine", "port", "service", "proxy", "amont")      # pannes qui suivent le délai. L'arrêt de dnsmasq s'annonce toujours tout de suite
+LONGEST = 1440                 # minutes
 CALM = 180                     # une machine qui revient a ce temps pour relancer ses services, avant qu'on parle de ses ports
 
 
@@ -117,11 +120,14 @@ class Watch:
         # Ce que chaque canal ne reçoit pas. Un canal ou une sorte d'alerte ajoutés plus tard reçoivent donc tout.
         self.off: dict[str, list[str]] = {c: saved["off"].get(c, []) if "off" in saved else gone for c in CHANNELS}
         self.bells: dict[str, dict] = saved.get("bells", {})       # adresse → {"machine": bool, "ports": [numéros]}
+        # Minutes à attendre avant d'annoncer une panne : "" pour toutes, ou l'identifiant d'un sujet (« machine:IP », « port:IP:PORT », « tile:… »).
+        self.waits: dict[str, int] = saved.get("waits", {})
+        self.down: dict[str, float] = past.get("down", {})         # premier échec de ce qui est en panne : un redémarrage de HomeNetwork ne relance pas le délai
         self.boot: str = past.get("boot", "")                      # démarrage déjà vu (health.boot)
         self.told: dict[str, dict] = past.get("told", {})          # ce qui a déjà été annoncé : id → {ok, since}
         self.queue: list[dict] = past.get("queue", [])             # messages pas encore partis, un par canal
         self.known: dict[str, str] = past.get("known", {})         # dernière adresse des serveurs d'envoi : l'arrêt de dnsmasq s'annonce sans DNS
-        self.state: dict[str, dict] = {}                           # id → {ok, since, ms, why, fails}
+        self.state: dict[str, dict] = {}                           # id → {ok, since, ms, why, fails, back}
         self.errors: dict[str, str] = {}
         self.sent: dict[str, float] = {}
         self.broken = ""                                           # la surveillance elle-même
@@ -146,7 +152,7 @@ class Watch:
     def settings(self) -> dict:
         """Pour l'interface : jamais de secret, seulement s'il y en a un."""
         waiting = [x.get("to", "webhook") for x in self.queue]
-        return {"kinds": self.kinds, "broken": self.broken, "off": self.off,
+        return {"kinds": self.kinds, "broken": self.broken, "off": self.off, "waits": self.waits,
                 "groups": [{"title": T(title), "kinds": [{"id": k, "label": T(label), "hint": T(hint) if hint else ""} for k, label, hint in rows]} for title, rows in GROUPS],
                 "measures": {k: {"ok": x["ok"] is not False, "text": again(x["why"])} for k in ("amont", "plage", "dhcp", "disque", "memoire") if (x := self.state.get(k)) and x["why"]},
                 "channels": {k: {
@@ -156,7 +162,7 @@ class Watch:
     def _write(self) -> None:
         write_private(self.path, json.dumps({
             "url": self.ways["webhook"].get("url", "") if "webhook" in self.on else "", "kinds": self.kinds, "all": list(KINDS), "webhook": self.ways["webhook"],
-            "ntfy": self.ways["ntfy"], "mail": self.ways["mail"], "on": {k: k in self.on for k in CHANNELS}, "off": self.off, "bells": self.bells}, ensure_ascii=False))
+            "ntfy": self.ways["ntfy"], "mail": self.ways["mail"], "on": {k: k in self.on for k in CHANNELS}, "off": self.off, "bells": self.bells, "waits": self.waits}, ensure_ascii=False))
 
     def save(self, channels: dict | None, kinds=None) -> None:
         """Un canal absent ne change pas. Coupé (« on » à faux), il garde ses réglages, sans même les contrôler. « kinds » : ce que tous reçoivent."""
@@ -201,13 +207,37 @@ class Watch:
             self.bells = bells
             self._write()
 
+    def delay(self, key: str, minutes) -> None:
+        """Attendre ce nombre de minutes avant d'annoncer une panne. « key » vide : pour tous ceux qui n'ont pas leur propre délai. « minutes » à None : comme les autres."""
+        wanted = None if minutes is None else check_int(minutes, 0, LONGEST, T("Le délai"))
+        with self.lock:
+            waits = {**{k: v for k, v in self.waits.items() if k != key}, **({} if wanted is None else {key: wanted})}
+            if len(waits) > 2000:
+                raise ConfError(T("{0} délais particuliers au maximum.", 2000))
+            self.waits = waits
+            self._write()
+
+    def wait_of(self, s: dict) -> int:
+        """Secondes à attendre pour ce sujet : son délai, sinon celui de sa machine, sinon le délai commun."""
+        if s["kind"] not in DELAYED:
+            return 0
+        return 60 * next((self.waits[k] for k in (s["id"], s.get("under"), "") if k in self.waits), 0)
+
     def trim(self, ip: str, ports: list[int]) -> None:
-        """Un port qu'on ne surveille plus n'a plus de cloche."""
+        """Un port qu'on ne surveille plus n'a plus ni cloche ni délai."""
         for p in [p for p in self.bells.get(ip, {"ports": []})["ports"] if p not in ports]:
             self.ring(ip, p, False)
+        for k in [k for k in self.waits if k.startswith(f"port:{ip}:") and int(k.rpartition(":")[2]) not in ports]:
+            self.delay(k, None)
+
+    def forget(self, ip: str) -> None:
+        """Cette machine n'existe plus : plus de cloche ni de délai pour elle."""
+        self.ring(ip, 0, False)
+        if "machine:" + ip in self.waits:
+            self.delay("machine:" + ip, None)
 
     def _remember(self) -> None:
-        write_private(self.memory, json.dumps({"told": self.told, "queue": self.queue, "known": self.known, "boot": self.boot}, ensure_ascii=False))
+        write_private(self.memory, json.dumps({"told": self.told, "queue": self.queue, "known": self.known, "boot": self.boot, "down": self.down}, ensure_ascii=False))
 
     # -- envoi -----------------------------------------------------------------------
 
@@ -288,29 +318,45 @@ class Watch:
             old = self.state.get(s["id"], {"ok": None, "since": now, "fails": 0})
             if result is None:                     # pas mesurable : on ne dit plus rien, ni bien ni mal
                 self.state = {k: v for k, v in self.state.items() if k != s["id"]}
+                self.down.pop(s["id"], None)
                 continue
             good, ms, why = result
             fails = 0 if good else old["fails"] + 1
             ok = True if good else False if fails > 1 else old["ok"]
-            self.state = {**self.state, s["id"]: {"ok": ok, "since": old["since"] if ok == old["ok"] else now, "ms": ms, "why": why, "fails": fails}}
+            if good:
+                self.down.pop(s["id"], None)
+            else:
+                self.down.setdefault(s["id"], now)
+            # « back » : revenu d'une panne, et non vu pour la première fois.
+            self.state = {**self.state, s["id"]: {"ok": ok, "since": old["since"] if ok == old["ok"] else now, "ms": ms, "why": why, "fails": fails,
+                                                  "back": old["ok"] is False if ok and not old["ok"] else bool(ok and old.get("back"))}}
 
-    def _hushed(self, s: dict, told: dict, now: float) -> bool:
+    def _hushed(self, s: dict, now: float) -> bool:
         """Un port dont la machine est muette, ou vient de revenir : c'est elle qu'on annonce, pas chacun de ses ports."""
         x = self.state.get(s.get("under", ""))
-        return bool(x) and (x["ok"] is False or x["fails"] > 0 or now - x["since"] < CALM and told.get(s["under"], {}).get("back", False))
+        return bool(x) and (x["ok"] is False or x["fails"] > 0 or x["back"] and now - x["since"] < CALM)
+
+    def _since(self, s: dict, now: float) -> float:
+        """Début de la panne. Pour un port, pas avant le retour de sa machine : avant, c'est elle qui manquait."""
+        machine = self.state.get(s.get("under", ""))
+        return max(self.down.get(s["id"], now), machine["since"] if machine and machine["back"] else 0)
 
     def events(self, subjects: list[dict], facts: dict, now: float) -> list[dict]:
         """Ce qui a changé depuis la dernière annonce. Un sujet « first » s'annonce même si c'était déjà le cas au premier passage."""
         out, told = [], dict(self.told)
         for s in subjects:
             x, before = self.state.get(s["id"]), told.get(s["id"])
-            if not x or x["ok"] is None or before and before["ok"] == x["ok"] or self._hushed(s, told, now):
+            if not x or x["ok"] is None or before and before["ok"] == x["ok"] or self._hushed(s, now):
                 continue
-            told[s["id"]] = {"ok": x["ok"], "since": now, **({"back": True} if before and x["ok"] else {})}
+            start = now if x["ok"] else self._since(s, now)
+            # Les passages n'ont pas lieu à la seconde près : un délai de 5 min ne doit pas en attendre 6.
+            if not x["ok"] and (before or s.get("first")) and now - start < self.wait_of(s) - EVERY / 2:
+                continue
+            told[s["id"]] = {"ok": x["ok"], "since": start}
             if (before or s.get("first") and not x["ok"]) and not s["quiet"]:
                 name, tail = s["name"], s.get("tail", "")
                 title, text = (T("{0} répond de nouveau", name), T("{0} répond de nouveau, après {1} de panne.", name, lasting(now - before['since']))) if x["ok"] \
-                    else (T("{0} ne répond plus", name), T("{0} ne répond plus : {1}.", name, x['why']) + (" " + tail if tail else ""))
+                    else (T("{0} ne répond plus", name), (T("{0} ne répond plus depuis {1} : {2}.", name, lasting(now - start), x['why']) if now - start >= 2 * EVERY else T("{0} ne répond plus : {1}.", name, x['why'])) + (" " + tail if tail else ""))
                 if "say" in s:
                     title, text = s["say"](x["ok"], x["why"])
                 out.append({"type": s["kind"], "ok": x["ok"], "id": s["id"], "name": name, "url": s.get("url", ""), **({"ip": s["ip"]} if s.get("ip") else {}), "title": title, "message": text})
@@ -365,12 +411,14 @@ class Watch:
 
     def step(self) -> None:
         subjects = self.subjects()
+        before = (self.told, self.boot, dict(self.down))
         self.state = {s["id"]: self.state[s["id"]] for s in subjects if s["id"] in self.state}
+        self.down = {s["id"]: self.down[s["id"]] for s in subjects if s["id"] in self.down}
         self.run_tests(subjects)
         doubtful = [s for s in subjects if self.state.get(s["id"], {}).get("fails") == 1]
         if doubtful and not self.wake.wait(AGAIN):
             self.run_tests(doubtful)
-        before, now = (self.told, self.boot), time.time()
+        now = time.time()
         found = self.events(subjects, self.facts(), now)
         with self.lock:
             if found:
@@ -378,7 +426,7 @@ class Watch:
                     mine = [e for e in found if e["type"] not in self.off[k]]
                     if mine and sum(x.get("to", "webhook") == k for x in self.queue) < MOST:
                         self.queue.append({"to": k, "message": self.message(mine), "at": now, "next": 0, "tries": 0})
-            if found or before != (self.told, self.boot):
+            if found or before != (self.told, self.boot, self.down):
                 self._remember()
         self.flush()
 

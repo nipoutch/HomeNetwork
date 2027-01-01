@@ -2,6 +2,17 @@
 
 [English](CHANGELOG.md) | **Français**
 
+## 2.10.0-beta.4
+Version d'essai.
+
+- Notifications : un délai avant d'annoncer une panne, commun, puis particulier pour une machine, un port ou un service (l'horloge à côté de la cloche).
+- Un port surveillé ne répond plus : sa case devient rouge sur le plan, et un bandeau rouge s'affiche sur toutes les pages. Une machine surveillée muette a des rayures.
+- Les cloches et les délais se règlent aussi dans la fiche d'une adresse.
+- Mise à jour sur un disque plein : l'interface pouvait rester arrêtée, et un retour à la stable pouvait perdre des données. Tout est maintenant recopié avant d'être remplacé.
+- Alertes : la durée d'une panne est comptée depuis le premier échec, et un résolveur DNS installé sur ce serveur, comme Unbound, est surveillé lui aussi.
+- Supprimer une adresse libre retire aussi sa cloche. Les alertes nomment un appareil d'après son bail fixe, même s'il n'est pas encore venu.
+- Page Notifications : un « false » s'affichait quand il n'y avait plus de machine à ajouter.
+
 ## 2.10.0-beta.3
 Version d'essai.
 
