@@ -62,6 +62,9 @@ Beta version.
 - Your webhook is kept as it is.
 - Spanish and Italian: the texts of 2.9.0 now use the same form of address as the rest.
 
+## 2.9.1
+- Fixed: the DNS page was replaced with an error message as soon as a record had no IPv4 address (TXT, MX, SRV, zone, alias to an outside name…).
+
 ## 2.9.0
 - Service page, “Versions offered”: “Stable”, or “Early adopter” to also receive the beta versions. Nothing changes for those who leave it alone.
 - Before the first beta, HomeNetwork keeps its stable version and its data. “Go back to stable”, or `homenetwork stable` from the keyboard, restores both. The dnsmasq configuration is not touched.

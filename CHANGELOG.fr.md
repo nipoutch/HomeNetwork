@@ -62,6 +62,9 @@ Version d'essai.
 - Votre webhook est repris tel quel.
 - Espagnol et italien : les textes de la 2.9.0 tutoient, comme le reste.
 
+## 2.9.1
+- Corrigé : la page DNS était remplacée par un message d'erreur dès qu'un enregistrement n'avait pas d'adresse IPv4 (TXT, MX, SRV, zone, alias vers l'extérieur…).
+
 ## 2.9.0
 - Page Service, « Versions proposées » : « Stable », ou « Early adopter » pour recevoir aussi les versions d'essai. Rien ne change pour qui n'y touche pas.
 - Avant la première version d'essai, HomeNetwork garde sa version stable et ses données. « Revenir à la stable », ou `homenetwork stable` au clavier, remet les deux. La configuration de dnsmasq n'est pas touchée.
