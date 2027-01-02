@@ -143,6 +143,14 @@ def host_of(url: str) -> str:
         return ""
 
 
+def port_of(url: str) -> int:
+    try:
+        u = urllib.parse.urlsplit(url)
+        return u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        return 0
+
+
 def shown_host(url: str) -> str:
     """Nom et port d'une adresse, comme un navigateur les montre : sans le port ordinaire."""
     if not host_of(url):

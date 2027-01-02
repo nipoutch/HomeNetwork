@@ -2,6 +2,15 @@
 
 **English** | [Français](CHANGELOG.fr.md)
 
+## 2.10.0-beta.6
+Beta version.
+
+- A service declared in NPM only counts as an outage, in the banner and in the alerts, if at least one port of its machine is monitored. A machine switched off on purpose no longer says
+  anything; the tile of the service still shows its state. The Notifications page names the services that are not followed.
+- A single outage in the banner when an offline machine, or a closed port, already explains why a service does not respond.
+- The outage banner also appears on the home page, services included, once signed in.
+- Map: a shorter legend, without titles. A monitored machine that is offline has a red square, without a bar.
+
 ## 2.10.0-beta.5
 Beta version.
 

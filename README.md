@@ -156,6 +156,9 @@ moment. The map, the details of an address, the banner and the alerts read the s
 machine that is online with a port not responding; a striped red square is a machine that is entirely offline, and then speaks for its ports. “Hide” removes the banner in this browser until
 this outage ends. Neither a channel nor a bell is needed for the banner.
 
+A service declared in NPM only counts as an outage, in the banner as in the alerts, if at least one port of its machine is monitored. A machine you switch off on purpose therefore says
+nothing as long as you monitor none of its ports; only the tile of the service shows that it does not respond.
+
 ## Notifications
 
 “Administration” menu, “Notifications”. The page follows four questions:

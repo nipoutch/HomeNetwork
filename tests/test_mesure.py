@@ -273,6 +273,44 @@ def test_banner_follows_what_is_wanted(lan, monkeypatch):
     assert lan.seen()["bandeau"] == []
 
 
+def test_a_service_counts_only_where_a_port_is_monitored(lan, monkeypatch):
+    """Des machines restent déclarées dans NPM et s'éteignent exprès : ni bandeau ni alerte tant qu'on ne surveille aucun de leurs ports."""
+    app, w, failing = lan.app, lan.app.watch, set()
+    monkeypatch.setattr("homenetwork.web.look", lambda url, ip="": (False, 0, "rien n'écoute") if any(x in url for x in failing) else (True, 1, ""))
+    monkeypatch.setattr("homenetwork.web.touch", lambda ip: (True, 1, ""))
+    w.off = {**w.off, "ntfy": [k for k in W.KINDS if k not in ("machine", "port", "service")]}
+    app.dashboard.enable(True)
+    app.proxies.items[0].hosts = [{"id": 1, "domains": ["photo.maison.lan"], "scheme": "http", "host": PC, "port": 8090, "certificate_id": 0, "ssl_forced": False, "websocket": False, "block_exploits": False,
+                                   "enabled": True, "error": "", "access_list_id": 0, "paths": []}]
+    for title, url in (("Box", "http://10.0.0.1"), ("Ailleurs", "https://exemple.org")):
+        lan.post("dashboard/tile", id="", title=title, url=url)
+    look = lambda: [x for x in lan.client.get("/api/presence").json["alerts"] if x["kind"] == "service"]  # noqa: E731
+    assert lan.passes() == []
+    failing |= {PC, "10.0.0.1", "exemple.org"}
+    assert lan.passes() == ["Ailleurs ne répond plus"]                                     # un site d'Internet n'a pas de machine ici : il garde son alerte
+    assert [x["name"] for x in look()] == ["Ailleurs"]
+    assert {t["title"]: t["state"] for t in lan.client.get("/api/dashboard").json["tiles"]} == {"photo": "down", "Box": "down", "Ailleurs": "down"}      # les tuiles, elles, le disent
+    assert {s["title"]: s["minded"] for s in lan.client.get("/api/alerts/page").json["services"]} == {"photo": False, "Box": False, "Ailleurs": True}
+    failing.discard("exemple.org")
+    lan.passes()
+    app.presence.record([PC], {PC: 1.0}, 1.0)
+    lan.post("ports/host", ip=PC, ports=[22])                                              # surveillée, et éteinte : une seule panne, la machine
+    lan.passes()
+    assert lan.seen()["bandeau"] == [("machine", PC, 0)]
+    lan.ping, lan.doors = {PC}, {(PC, 22): "open", (PC, 8090): "closed"}                   # allumée, mais le service ne tourne pas
+    lan.passes()
+    assert [x["name"] for x in look()] == ["photo"] and len(lan.seen()["bandeau"]) == 1
+    lan.post("ports/host", ip=PC, ports=[22, 8090])                                        # le port du service est surveillé : c'est lui qui le dit
+    w.state["machine:" + PC]["since"] -= W.CALM                                            # elle est revenue depuis assez longtemps pour qu'on parle de ses ports
+    lan.passes()
+    assert lan.seen()["bandeau"] == [("port", PC, 8090)]
+    lan.post("ports/host", ip=PC, ports=[22])
+    lan.passes()
+    assert len(look()) == 1
+    lan.post("ports/host", ip=PC, ports=[])                                                # plus rien à surveiller : le bandeau part tout de suite
+    assert lan.seen()["bandeau"] == []
+
+
 def test_time_of_the_outage(lan):
     """« depuis » compte à partir du premier échec ; pour un port, pas avant le retour de sa machine."""
     lan.ping, lan.doors = {NAS}, {(NAS, 22): "open"}

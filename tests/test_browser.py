@@ -469,6 +469,7 @@ def delai(page, where, minutes):
 def test_delays_on_the_page_and_the_sheet(web):
     """Le délai commun, puis une exception pour une machine, un port et un service ; les mêmes réglages dans la fiche et au clic droit."""
     web.app.ports.set_host("10.0.0.20", [22, 443])
+    web.app.ports.set_host("127.0.0.1", [8123])                                               # sans port surveillé sur sa machine, un service n'a ni cloche ni délai
     w = web.app.watch
     w.ring("10.0.0.20", 22, True)
     page = web.page("admin")
@@ -583,7 +584,7 @@ def test_everything_changes_with_the_alert(web, maison):
     maison.passes()
     assert maison.sent[1:] == ["pc-bureau (10.0.0.20) est hors ligne"]
     plan.wait_for_selector(".alerte.panne:has-text('1 panne en cours') >> text=pc-bureau (10.0.0.20), hors ligne depuis")
-    plan.wait_for_selector(".plan .case.hors-ligne[data-ip='10.0.0.20'] .point.lost")
+    plan.wait_for_selector(".plan .case.hors-ligne[data-ip='10.0.0.20'] .point.lost", state="attached")
     plan.wait_for_selector("td .panne:has-text('hors ligne depuis')")
     assert not plan.locator(".toast.bon").count()                                            # le port n'est pas « rétabli » : c'est la machine qui manque
     notes.wait_for_selector("[data-ip='10.0.0.20'] td:first-child .point.lost")
@@ -637,8 +638,9 @@ def test_outage_is_hard_to_miss(web, maison):
     page.goto(web.url + "#reseau")
     page.wait_for_selector(".plan .case[data-ip='10.0.0.20']")
     assert not page.locator(".alerte.panne, .plan .port-ferme").count()
-    # La légende : trois groupes, qui disent chacun de quoi ils parlent
-    assert [x.split("\n")[0] for x in page.locator(".legende").all_inner_texts()] == ["Case : l'adresse", "Barrette : la machine", "Case rouge : une panne sur ce que vous surveillez"]
+    assert [page.locator(".legende").nth(i).locator("span").all_inner_texts() for i in range(3)] == [
+        ["bail fixe, utilisé", "bail fixe, pas utilisé", "bail dynamique", "libre, dans la plage automatique", "connue, sans bail DHCP"],
+        ["en ligne", "hors ligne (-10 min)", "hors ligne (+10 min)"], ["Fermeture de port détectée", "Machine hors ligne"]] and page.locator(".legendes strong").count() == 0
     page.evaluate("document.body.style.minHeight = '3000px'; scrollTo(0, 400)")
     maison.ports[443] = "silent"
     maison.passes()
@@ -648,6 +650,7 @@ def test_outage_is_hard_to_miss(web, maison):
     web.app.ports.results["10.0.0.20", 443]["down"] -= 240
     page.wait_for_selector(".alerte.panne >> text=sans réponse depuis 4")
     page.wait_for_selector(".plan .case.port-ferme[data-ip='10.0.0.20']:not(.vue)")
+    assert page.locator(".plan .case.port-ferme .point.up").is_visible()                       # en ligne : sa barrette verte reste
     photo(page, "panne-plan")
     page.evaluate("document.documentElement.dataset.theme = 'light'")
     photo(page, "panne-plan-clair")
@@ -682,12 +685,13 @@ def test_outage_is_hard_to_miss(web, maison):
     small.goto(web.url + "#reseau")
     small.wait_for_selector(".alerte.panne:has-text('hors ligne')")
     small.wait_for_selector(".plan .case.hors-ligne")
+    assert not small.locator(".plan .case.hors-ligne .point").is_visible()                     # la case rouge le dit déjà
     photo(small, "panne-telephone")
     assert small.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), small.evaluate("[...document.querySelectorAll('main *, #pannes *')].filter((x) => x.getBoundingClientRect().right > document.documentElement.clientWidth).map((x) => x.tagName + '.' + x.className).slice(0, 12)")
 
 
 def test_the_banner_shows_what_is_announced(web, maison, monkeypatch):
-    """Services, reverse proxy, mesures : ce qui part en alerte et dure encore est aussi à l'écran. Ce qu'on a coupé n'y est pas."""
+    """Services, reverse proxy, mesures : ce qui part en alerte et dure encore est aussi à l'écran, accueil compris. Ce qu'on a coupé n'y est pas."""
     w, proxy = web.app.watch, [(False, 0, "rien ne répond")]
     w.off = {**w.off, "ntfy": ["dnsmasq"]}                                                     # il n'y a pas de dnsmasq dans cet essai
     monkeypatch.setattr("homenetwork.web.touch", lambda ip, *a: proxy[0])                      # ni de reverse proxy, ni forcément d'Internet
@@ -695,10 +699,16 @@ def test_the_banner_shows_what_is_announced(web, maison, monkeypatch):
     maison.passes()
     page = web.page("admin")
     page.goto(web.url + "#reseau")
-    page.wait_for_selector(".alerte.panne:has-text('wol, en panne depuis'):has-text('NPM, en panne depuis')")       # le service de l'essai qui n'écoute pas, et le reverse proxy
+    page.wait_for_selector(".alerte.panne:has-text('1 panne en cours'):has-text('NPM, en panne depuis')")       # wol non plus n'écoute pas, mais aucun port de sa machine n'est surveillé
+    page.goto(web.url + "#notifications")
+    page.wait_for_selector("text=Pas suivis, car aucun port de leur machine n'est surveillé : nas, photo, wol.")
+    photo(page, "notif-pas-suivis")
+    web.app.ports.set_host("127.0.0.1", [443])
+    maison.passes()
     page.goto(web.url + "#accueil")
-    page.wait_for_selector(".tuile")
-    assert "wol" not in "".join(page.locator(".alerte.panne").all_inner_texts())             # sa tuile le dit déjà
+    page.wait_for_selector(".alerte.panne:has-text('2 pannes en cours'):has-text('wol, en panne depuis'):has-text('NPM, en panne depuis')")
+    assert page.locator(".tuile").count() == 3
+    photo(page, "panne-accueil")
     page.goto(web.url + "#dns")
     page.wait_for_selector(".alerte.panne:has-text('wol, en panne depuis')")
     web.app.dashboard.silence("wol.maison.lan", True)

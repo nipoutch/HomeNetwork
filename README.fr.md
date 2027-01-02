@@ -164,6 +164,9 @@ même moment. Plan, fiche, bandeau et alertes lisent la même mesure, et une pag
 ligne dont un port ne répond pas ; une case rouge rayée, une machine entièrement hors ligne, qui parle alors pour ses ports. « Masquer » retire le bandeau sur ce navigateur jusqu'à la fin
 de cette panne. Ni canal ni cloche ne sont nécessaires pour le bandeau.
 
+Un service déclaré dans NPM ne compte comme une panne, dans le bandeau comme dans les alertes, que si au moins un port de sa machine est surveillé. Une machine que vous éteignez exprès ne
+dit donc rien tant que vous ne surveillez aucun de ses ports ; seule la tuile du service montre qu'il ne répond pas.
+
 ## Notifications
 
 Menu « Administration », « Notifications ». La page suit quatre questions :

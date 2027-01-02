@@ -2,6 +2,15 @@
 
 [English](CHANGELOG.md) | **Français**
 
+## 2.10.0-beta.6
+Version d'essai.
+
+- Un service déclaré dans NPM ne compte comme une panne, au bandeau et dans les alertes, que si au moins un port de sa machine est surveillé. Une machine éteinte exprès ne dit plus rien ; la
+  tuile du service montre toujours son état. La page Notifications nomme les services qui ne sont pas suivis.
+- Une seule panne au bandeau quand une machine hors ligne, ou un port fermé, explique déjà qu'un service ne réponde pas.
+- Le bandeau de panne s'affiche aussi sur l'accueil, services compris, dès qu'on est connecté.
+- Plan : légende plus courte, sans titres. Une machine surveillée et hors ligne a une case rouge, sans barrette.
+
 ## 2.10.0-beta.5
 Version d'essai.
 

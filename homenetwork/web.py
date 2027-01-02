@@ -26,7 +26,7 @@ from werkzeug.http import parse_cookie
 from . import VERSION, conf as C, credits, devices as D, diagnostic, dnsquery, health as H, otp, qr, services as S, setup as G
 from .address import Address, cards, links
 from .backup import LIMIT, Imports, export
-from .dashboard import BASE, Dashboard, host_of
+from .dashboard import BASE, Dashboard, host_of, port_of
 from .npm import Expired, NeedCode, Npm, Proxies, clean_url
 from .package import Package
 from .ports import KNOWN, Ports
@@ -830,7 +830,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
             ip, port = x.get("ip", ""), x.get("port", 0)
             last = ports.results.get((ip, port)) if port else None
             if ident.startswith("port:") and (port not in ports.hosts.get(ip, ()) or not last or not last["down"]) \
-                    or ident.startswith("machine:") and (ip not in mine or failing(ip) != "machine"):
+                    or ident.startswith("machine:") and (ip not in mine or failing(ip) != "machine") or x.get("on") and x["on"] not in ports.hosts:
                 continue
             kind = "port" if port else "machine" if ident.startswith("machine:") else x["kind"]
             out.append({"id": ident, "kind": kind, "ip": ip, "port": port, "service": T(KNOWN.get(port, "")), "name": x.get("machine") or x["name"],
@@ -1113,8 +1113,18 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         # Accueil désactivé : ses services ne sont plus testés, sauf si des alertes sont envoyées.
         for t in dashboard.tiles(services)[0] if dashboard.enabled or watch.active else ():
             if t["watched"]:
-                out.append({"id": "tile:" + t["id"], "kind": "service", "name": t["title"], "url": t["proxy"] or t["direct"], "quiet": t["quiet"], "test": service(t["direct"])})
+                ip, port = resolve(host_of(t["direct"])), port_of(t["direct"])
+                out.append({"id": "tile:" + t["id"], "kind": "service", "name": t["title"], "url": t["proxy"] or t["direct"], "quiet": t["quiet"] or not minded(t, ip), "test": service(t["direct"]),
+                            "same": ["machine:" + ip, f"port:{ip}:{port}"], "plain": {"on": "" if away(t, ip) else ip}})
         return out
+
+    def away(t: dict, ip: str) -> bool:
+        """Un site d'ailleurs, ajouté à la main : il n'a pas de machine ici."""
+        return t["own"] and not (ip and ipaddress.IPv4Address(ip).is_private)
+
+    def minded(t: dict, ip: str) -> bool:
+        """Un service n'est une panne que si un port de sa machine est surveillé : on éteint exprès des machines qui restent déclarées dans NPM. Sa tuile, elle, montre toujours son état."""
+        return ip in ports.hosts or away(t, ip)
 
     def namer(conf, rows: list[dict]):
         """De quoi nommer une machine : « nas (192.168.1.5) », un nom court, et l'adresse qui lève le doute."""
@@ -1229,14 +1239,14 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         conf = store.config(live=True)
         rows, _ = dns_rows(conf)
         seen, tested = presence.status()["hosts"], ports.status()
-        order = lambda ip: int(ipaddress.IPv4Address(ip))  # noqa: E731
+        order, resolve = lambda ip: int(ipaddress.IPv4Address(ip)), live_names().resolve
         devices, named = {ip for ip in {*seen, *(r["ip"] for r in C.reservations(conf) if r["ip"])} if ":" not in ip}, namer(conf, rows)
         shown = sorted({*watch.bells, *tested}, key=order)
         return jsonify(**watch.settings(), presence=seen_now(set(shown)), machines=[{
             "ip": ip, "name": named(ip), "on": watch.bells.get(ip, {}).get("machine", False),
             "ports": [{**p, "on": p["port"] in watch.bells.get(ip, {"ports": ()})["ports"]} for p in tested.get(ip, [])]} for ip in shown],
             others=[{"ip": ip, "name": named(ip)} for ip in sorted(devices - {*watch.bells, *tested}, key=order)],
-            services=[{"id": t["id"], "title": t["title"], "on": not t["quiet"], "ok": (watch.state.get("tile:" + t["id"]) or {}).get("ok")} for t in dashboard.tiles(service_list())[0] if t["watched"]])
+            services=[{"id": t["id"], "title": t["title"], "on": not t["quiet"], "minded": minded(t, resolve(host_of(t["direct"]))), "ok": (watch.state.get("tile:" + t["id"]) or {}).get("ok")} for t in dashboard.tiles(service_list())[0] if t["watched"]])
 
     @app.route("/api/alerts/channel", methods=["POST"])
     def alerts_channel():

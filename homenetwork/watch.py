@@ -61,7 +61,7 @@ GROUPS = [
         ("port", N("Port fermé ou sans réponse, puis rétabli"), N("Ceux que vous choisissez plus bas.")),
         ("appareil", N("Nouvel appareil sur le réseau"), "")]),
     (N("Services publiés"), [
-        ("service", N("Service en panne ou rétabli"), N("Ceux que vous choisissez plus bas.")),
+        ("service", N("Service en panne ou rétabli"), N("Ceux que vous choisissez plus bas, sur une machine dont un port est surveillé.")),
         ("proxy", N("Reverse proxy en panne ou rétabli"), ""),
         ("certificat", N("Certificat qui expire dans moins de 14 jours"), "")])]
 KINDS = {k: label for _, rows in GROUPS for k, label, _ in rows}
@@ -114,7 +114,7 @@ class Watch:
 
     Un sujet peut aussi donner : « under », l'identifiant de sa machine ; « heirs », ceux des ports pour lesquels une machine parle ; « say », ses
     propres phrases ; « first », s'il s'annonce même au premier passage ; « read », si son test relit la mesure faite par « survey » ;
-    « plain », ce que le bandeau doit savoir de lui."""
+    « plain », ce que le bandeau doit savoir de lui ; « same », des sujets qui disent déjà la même panne à l'écran : sa machine, le port qui le sert."""
 
     def __init__(self, folder: str, subjects, facts, resolve, hostname: str = "", survey=lambda wanted: None):
         self.path, self.memory = os.path.join(folder, "alerts.json"), os.path.join(folder, "alerts-state.json")
@@ -377,9 +377,11 @@ class Watch:
         Les ports et les machines surveillés y sont toujours ; le reste, seulement si quelqu'un veut en être prévenu. Ce qui est annoncé est donc aussi à l'écran.
         """
         now = time.time()
-        self.standing = {s["id"]: {"kind": s["kind"], "since": self._since(s, now), "why": x["why"], "name": s["name"], **s.get("plain", {})} for s in subjects
+        found = {s["id"]: {"kind": s["kind"], "since": self._since(s, now), "why": x["why"], "name": s["name"], **s.get("plain", {})} for s in subjects
                          if (x := self.state.get(s["id"])) and x["ok"] is False and not self._hushed(s, now)
                          and (s.get("read") or not s["quiet"] and self.wants(s["kind"]))}
+        doubled = {s["id"] for s in subjects if any(k in found for k in s.get("same", ()))}
+        self.standing = {k: x for k, x in found.items() if k not in doubled}
 
     def glance(self) -> None:
         """Une mesure vient d'être faite ailleurs. Si elle dit autre chose que la surveillance, celle-ci vérifie tout de suite, sans attendre la minute suivante."""

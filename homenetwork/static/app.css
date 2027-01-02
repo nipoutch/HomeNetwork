@@ -261,7 +261,7 @@ div.tete { cursor: grab; touch-action: none; user-select: none; -webkit-touch-ca
 /* sous le plan, au droit des cases : les légendes à gauche, la vérification à droite */
 .sousplan { display: flex; justify-content: space-between; align-items: flex-start; gap: .6rem 2rem; margin: .9rem 0 2.2rem; padding-inline: 12px; font-size: .9rem; }
 .legendes { display: grid; gap: .55rem; padding-top: .35rem; min-width: 0; }
-.legende { display: flex; gap: .25rem 1.2rem; flex-wrap: wrap; color: var(--encre-2); } .legende strong { color: var(--encre); font-weight: 600; }
+.legende { display: flex; gap: .25rem 1.2rem; flex-wrap: wrap; color: var(--encre-2); }
 .legende span { display: inline-flex; align-items: center; gap: .45rem; } .legende i { flex: none; }
 .legende .case { width: 14px; height: 14px; padding: 0; display: inline-block; border-radius: 4px; } .legende .case:is(.port-ferme, .hors-ligne) { animation: none; box-shadow: none; } .legende .case:is(.port-ferme, .hors-ligne)::before { display: none; }
 /* Une machine : vert en ligne, orange hors ligne depuis peu, gris depuis plus longtemps. Un port : vert ouvert, rouge fermé ou sans réponse. */
@@ -278,6 +278,7 @@ div.tete { cursor: grab; touch-action: none; user-select: none; -webkit-touch-ca
 .case:is(.connu, .dynamique, .fixe) .point { box-shadow: 0 0 0 2px light-dark(var(--encre), var(--fond)); }
 .case:is(.connu, .dynamique, .fixe) .point.up { background: #4fe085; } .case:is(.connu, .dynamique, .fixe) .point.lost { background: #ffa02e; }
 .case:is(.connu, .dynamique, .fixe, .reserve) .point:not(.up, .lost, .essai) { display: block; opacity: 1; }
+.plan .case.hors-ligne .point.point { display: none; }       /* la case rouge rayée dit déjà que la machine est hors ligne */
 .legende .point { width: 15px; height: 5px; border-radius: 3px; }
 td.ip .point { margin-right: .7rem; }
 .presence { display: flex; gap: .5rem .6rem; align-items: center; justify-content: flex-end; margin-left: auto; color: var(--encre-2); }
@@ -582,7 +583,7 @@ body.lecture :is(.ecrit, td.actions > *, .reglages .lien, .enregistrer, .outils 
   main { padding: 1.5rem 1rem 2rem; } #pannes, #alertes, .pied { padding-inline: 1rem; } body.attente .pied, body:has(.rangement:not([hidden])) .pied { padding-bottom: 11rem; } body.attente:has(.rangement:not([hidden])) .pied { padding-bottom: 17rem; }
   h1 { font-size: 1.6rem; } h2 { font-size: 1.12rem; } .entete { gap: .8rem; }
   .entete .outils .ico { display: none; }
-  .sousplan { flex-direction: column-reverse; align-items: stretch; padding-inline: 2px; } .presence { margin-left: 0; } .presence > span { margin-right: auto; } .presence > span:not(.avert) { white-space: normal; } .legendes { gap: .9rem; } .legende strong { flex-basis: 100%; }
+  .sousplan { flex-direction: column-reverse; align-items: stretch; padding-inline: 2px; } .presence { margin-left: 0; } .presence > span { margin-right: auto; } .presence > span:not(.avert) { white-space: normal; } .legendes { gap: .9rem; }
   .plan { gap: 3px; padding: 8px; border-radius: 14px; margin-inline: -.35rem; }
   .case { height: 34px; padding-bottom: 9px; font-size: .68rem; letter-spacing: -.06em; border-radius: 6px; } .case:is(.port-ferme, .hors-ligne)::before { top: -7px; right: -5px; width: 12px; height: 12px; font: 800 10px/12px system-ui, sans-serif; letter-spacing: 0; } .case .point { width: 10px; height: 3px; bottom: 5px; } .case:is(.connu, .dynamique, .fixe) .point { box-shadow: 0 0 0 1.5px light-dark(var(--encre), var(--fond)); }
   .outils input[type=search], .outils .btn.fort { width: 100%; margin: 0; }

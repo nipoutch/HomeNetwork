@@ -711,8 +711,7 @@ const hideFaults = (list) => { keep("pannes-masquees", JSON.stringify([...new Se
 function faultAlert() {
   const box = $("#pannes");
   if (!box || !seen.alerts) return;          // HomeNetwork vient de démarrer : il ne sait pas encore
-  // dnsmasq arrêté a déjà son bandeau, avec un bouton pour le démarrer. Sur l'accueil, la tuile d'un service dit déjà qu'il est en panne.
-  const faults = seen.alerts.filter((f) => !(f.kind === "dnsmasq" && !state.service.active) && !(f.kind === "service" && pageId() === "accueil"));
+  const faults = seen.alerts.filter((f) => !(f.kind === "dnsmasq" && !state.service.active));         // arrêté, il a déjà son bandeau, avec un bouton pour le démarrer
   const now = new Map(seen.alerts.map((f) => [f.id, f])), old = hiddenFaults(), quiet = old.filter((id) => now.has(id));
   const shown = faults.filter((f) => !quiet.includes(f.id)), red = shown.filter((f) => !MEASURES[f.kind]), yellow = shown.filter((f) => MEASURES[f.kind]);
   if (quiet.length !== old.length) keep("pannes-masquees", JSON.stringify(quiet));
@@ -1678,7 +1677,7 @@ async function pageHome(root, page) {
       .filter(Boolean).map(([v, text]) => h("option", { value: v }, text)));
     const file = h("input", { type: "file", accept: "image/png,image/svg+xml,image/jpeg,image/webp,image/gif,image/x-icon,.ico" }), slug = input("", { placeholder: "home-assistant" });
     const alarm = h("input", { type: "checkbox", checked: !t || !t.quiet }), watched = h("input", { type: "checkbox", checked: check }), group = groupChoice(t);
-    const alarmRow = h("label", { class: "coche" }, alarm, h("span", {}, _("M'alerter si ce service tombe en panne"), h("small", { class: "faible" }, _("À décocher pour une machine que vous éteignez. Les alertes se règlent dans la page Service."))));
+    const alarmRow = h("label", { class: "coche" }, alarm, h("span", {}, _("M'alerter si ce service tombe en panne"), h("small", { class: "faible" }, _("Sur une machine de votre réseau, seulement si un de ses ports est surveillé. Les canaux se choisissent page Notifications."))));
     const fileRow = field(_("Image"), file, _("PNG, SVG, JPEG, WebP, GIF ou ICO, 1 Mo au maximum.")), slugRow = field(_("Nom de l'icône"), slug, _("En anglais, avec des tirets. Les noms sont listés sur dashboardicons.com."));
     const sync = () => { fileRow.hidden = kind.value !== "file"; slugRow.hidden = kind.value !== "slug"; alarmRow.hidden = !watched.checked; };
     kind.addEventListener("change", sync);
@@ -1831,13 +1830,13 @@ async function pageNetwork(root, page) {
       if (on) progress.run(asked ? 0 : seen.elapsed, seen.took); else progress.end();
     };
     now.addEventListener("animationiteration", () => { if (now.getAttribute("aria-busy") !== "true") now.classList.remove("tourne"); });
-    const key = (kind, cls, label) => h("span", {}, h("i", { class: kind + " " + cls }), label), group = (title, ...keys) => h("div", { class: "legende" }, h("strong", {}, title), keys);
+    const key = (kind, cls, label) => h("span", {}, h("i", { class: kind + " " + cls }), label), line = (...keys) => h("div", { class: "legende" }, keys);
     const el = h("div", { class: "sousplan" },
       h("div", { class: "legendes" },
-        group(_("Case : l'adresse"), key("case", "fixe", _("bail fixe, utilisé")), key("case", "reserve", _("bail fixe, pas utilisé en ce moment")), key("case", "dynamique", _("bail dynamique")),
+        line(key("case", "fixe", _("bail fixe, utilisé")), key("case", "reserve", _("bail fixe, pas utilisé")), key("case", "dynamique", _("bail dynamique")),
           key("case", "plage", _("libre, dans la plage automatique")), key("case", "connu", _("connue, sans bail DHCP"))),
-        group(_("Barrette : la machine"), key("point", "up", _("en ligne")), key("point", "lost", _("hors ligne depuis moins de 10 min")), key("point", "down", _("hors ligne depuis plus longtemps"))),
-        group(_("Case rouge : une panne sur ce que vous surveillez"), key("case", "port-ferme", _("la machine est en ligne, mais un port est fermé ou sans réponse")), key("case", "hors-ligne", _("la machine entière est hors ligne")))),
+        line(key("point", "up", _("en ligne")), key("point", "lost", _("hors ligne (-10 min)")), key("point", "down", _("hors ligne (+10 min)"))),
+        line(key("case", "port-ferme", _("Fermeture de port détectée")), key("case", "hors-ligne", _("Machine hors ligne")))),
       h("div", { class: "presence" }, text, select, now));
     el.draw = () => {
       el.hidden = !net.views.length;
@@ -1934,7 +1933,7 @@ async function pageNetwork(root, page) {
       if (edges.includes(ip)) cls = "bord";
       else if (d && d.ip !== ip) { cls = "dynamique"; who = d.name || d.macs[0]; text = _("utilise encore cette adresse, passera sur {0}", d.ip); }
       else if (d && d.kind === "hors DHCP") { cls = "connu"; who = d.name || d.macs[0]; text = _("sans bail DHCP"); }
-      else if (d && d.reservation) { cls = d.lease && d.lease.ip === ip ? "fixe" : "reserve"; who = d.name || d.macs[0]; text = cls === "fixe" ? _("bail fixe, utilisé") : _("bail fixe, pas utilisé en ce moment"); }
+      else if (d && d.reservation) { cls = d.lease && d.lease.ip === ip ? "fixe" : "reserve"; who = d.name || d.macs[0]; text = cls === "fixe" ? _("bail fixe, utilisé") : _("bail fixe, pas utilisé"); }
       else if (d) { cls = "dynamique"; who = d.name || d.macs[0]; text = _("bail dynamique"); }
       else if (net.own.includes(ip)) { cls = "connu"; text = _("ce serveur"); }
       else if (net.gateway === ip) { cls = "connu"; text = _("passerelle"); }
@@ -2326,14 +2325,17 @@ async function pageNotify(root, page) {
       data.service ? delay(a, "tile:" + data.service, "", data, label) : data.port ? delay(a, `port:${data.ip}:${data.port}`, "machine:" + data.ip, data, label) : delay(a, "machine:" + data.ip, "", data, label, { class: x.ports.length ? "toujours" : "" }));
     const other = h("select", { "aria-label": _("Ajouter une machine"), onchange: async () => { try { await api("alerts/bell", { ip: other.value, on: true }); await page.refresh(); } catch (e) { showError(e); } } },
       h("option", { value: "" }, _("Ajouter une machine…")), a.others.map((x) => h("option", { value: x.ip }, x.name)));
-    who.replaceChildren(h("p", { class: "faible" }, _("Une cloche allumée vous prévient quand la machine est hors ligne, ou quand le port ou le service ne répond plus, puis quand c'est rétabli. Les mêmes cloches sont dans la fiche d'une adresse et au clic droit sur le plan.")),
+    const minded = a.services.filter((s) => s.minded), others = a.services.filter((s) => !s.minded);
+    who.replaceChildren(...[h("p", { class: "faible" }, _("Une cloche allumée vous prévient quand la machine est hors ligne, ou quand le port ou le service ne répond plus, puis quand c'est rétabli. Les mêmes cloches sont dans la fiche d'une adresse et au clic droit sur le plan.")),
       h("div", { class: "cadre machines" }, a.machines.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, _("Machine")), h("th", {}, _("Ports surveillés")))), h("tbody", {}, a.machines.map((m) => h("tr", { "data-ip": m.ip },
         h("td", {}, pill({ ip: m.ip }, m.name, m, hostPoint(m.ip))),
         h("td", {}, h("div", { class: "puces" }, m.ports.map((p) => pill({ ip: m.ip, port: p.port }, portName(p), p, portPoint(m.ip, p.port))), h("button", { class: "lien", onclick: () => portsForm(m.ip, m.ports.map((p) => p.port), () => page.refresh()).catch(showError) }, m.ports.length ? _("Modifier les ports") : _("Surveiller des ports"))))))))
         : h("p", { class: "vide" }, _("Aucune machine pour l'instant."))),
       ...(a.others.length ? [h("div", { class: "outils" }, other)] : []),
       h("h3", { class: "sous-titre" }, _("Services publiés")),
-      a.services.length ? h("div", { class: "puces" }, a.services.map((s) => pill({ service: s.id }, s.title, s, h("i", { class: "point " + serviceLook(s), "data-service": s.id })))) : h("p", { class: "faible" }, _("Aucun service derrière un reverse proxy.")));
+      minded.length > 0 && h("div", { class: "puces" }, minded.map((s) => pill({ service: s.id }, s.title, s, h("i", { class: "point " + serviceLook(s), "data-service": s.id })))),
+      others.length > 0 && h("p", { class: "faible" }, _("Pas suivis, car aucun port de leur machine n'est surveillé : {0}.", others.map((s) => s.title).join(", "))),
+      !a.services.length && h("p", { class: "faible" }, _("Aucun service derrière un reverse proxy."))].filter(Boolean));
   }
 
   page.refresh = async () => { a = await api("alerts/page"); drawWhere(); drawWhat(); drawWhen(); drawWho(); show(a.presence, new Set(a.machines.map((m) => m.ip))); };
