@@ -688,18 +688,21 @@ def test_outage_is_hard_to_miss(web, maison):
 
 def test_the_banner_shows_what_is_announced(web, maison, monkeypatch):
     """Services, reverse proxy, mesures : ce qui part en alerte et dure encore est aussi à l'écran. Ce qu'on a coupé n'y est pas."""
-    w = web.app.watch
+    w, proxy = web.app.watch, [(False, 0, "rien ne répond")]
     w.off = {**w.off, "ntfy": ["dnsmasq"]}                                                     # il n'y a pas de dnsmasq dans cet essai
+    monkeypatch.setattr("homenetwork.web.touch", lambda ip, *a: proxy[0])                      # ni de reverse proxy, ni forcément d'Internet
+    monkeypatch.setattr("homenetwork.web.H.internet_dns", lambda *a, **k: (True, 1, "9.9.9.9 répond"))
     maison.passes()
     page = web.page("admin")
     page.goto(web.url + "#reseau")
-    page.wait_for_selector(".alerte.panne:has-text('wol, en panne depuis')")                   # le service de l'essai qui n'écoute pas
+    page.wait_for_selector(".alerte.panne:has-text('wol, en panne depuis'):has-text('NPM, en panne depuis')")       # le service de l'essai qui n'écoute pas, et le reverse proxy
     page.goto(web.url + "#accueil")
     page.wait_for_selector(".tuile")
     assert "wol" not in "".join(page.locator(".alerte.panne").all_inner_texts())             # sa tuile le dit déjà
     page.goto(web.url + "#dns")
     page.wait_for_selector(".alerte.panne:has-text('wol, en panne depuis')")
     web.app.dashboard.silence("wol.maison.lan", True)
+    proxy[0] = (True, 1, "")
     monkeypatch.setattr("homenetwork.web.H.disk", lambda paths, bad: (False, 0, "93 % utilisés, 0.8 Go libres"))
     maison.passes()
     page.wait_for_selector(".alerte.jaune:has-text('Disque presque plein : 93 % utilisés, 0.8 Go libres.')")
@@ -2157,6 +2160,7 @@ def test_guided_setup_advanced_and_skipping_it(neuf):
 def test_language_and_colours(neuf):
     web, page = neuf, neuf.page()
     web.login(page, "admin")
+    page.wait_for_selector(".langues button")
     assert page.locator(".langues button").all_inner_texts() == ["English", "Français", "Español", "Italiano", "Deutsch", "Português"]
     page.click(".langues >> text=Deutsch")
     page.wait_for_selector(".mode >> text=Einfach")                                            # la page est revenue, en allemand
