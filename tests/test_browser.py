@@ -1368,6 +1368,24 @@ def test_admin_and_account_menus(web):
     reader.wait_for_selector("#moi:has-text('Invité')")
 
 
+def test_dns_page_shows_every_kind_of_record(web):
+    """Un seul enregistrement sans adresse IPv4 (TXT, MX, alias vers l'extérieur…) et la page entière laissait place à une erreur."""
+    lines = {"txt-record=essai.maison.lan,\"bonjour\"": "essai", "mx-host=maison.lan,nas.maison.lan,10": "maison.lan", "srv-host=_x._tcp.maison.lan,nas.maison.lan,80": "_x._tcp", "cname=blog.maison.lan,ailleurs.example.org": "blog",
+             "address=/pub.example.org/10.0.0.50": "pub.example.org", "address=/rien.example.org/": "rien.example.org", "host-record=v6.maison.lan,fd00::5": "v6", "host-record=tv.maison.lan,10.0.0.41": "tv"}
+    conf = web.tmp / "c"
+    conf.write_text(conf.read_text() + "\n".join(lines) + "\n")
+    page = web.page("admin")
+    page.goto(web.url + "#dns")
+    page.wait_for_selector("main h1")
+    shown = page.locator("main tbody tr td:first-child").all_inner_texts()
+    assert page.locator("main .erreur:visible").count() == 0 and [x for x in lines.values() if not any(x in name for name in shown)] == []
+    page.locator("main tbody tr:has-text('10.0.0.41')").first.click(button="right")           # une adresse : son menu
+    page.wait_for_selector(".menu")
+    page.keyboard.press("Escape")
+    page.locator("main tbody tr:has-text('essai')").first.click(button="right")               # pas d'adresse : rien à proposer
+    assert page.locator(".menu").count() == 0
+
+
 def test_ports_from_the_right_click(web, monkeypatch):
     state = {22: "open", 80: "closed", 443: "silent", 8006: "open"}
     monkeypatch.setattr("homenetwork.ports.probe", lambda ip, port: (state.get(port, "closed"), 1.2 if state.get(port) == "open" else None))
@@ -1737,6 +1755,7 @@ def test_guided_setup_advanced_and_skipping_it(neuf):
 def test_language_and_colours(neuf):
     web, page = neuf, neuf.page()
     web.login(page, "admin")
+    page.wait_for_selector(".langues button")
     assert page.locator(".langues button").all_inner_texts() == ["English", "Français", "Español", "Italiano", "Deutsch", "Português"]
     page.click(".langues >> text=Deutsch")
     page.wait_for_selector(".mode >> text=Einfach")                                            # la page est revenue, en allemand

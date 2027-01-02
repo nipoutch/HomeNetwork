@@ -14,7 +14,7 @@ function h(tag, props, ...kids) {
   for (const [k, v] of Object.entries(props || {})) {
     if (v === undefined || v === null || v === false) continue;
     if (k === "icon") { el.append(icon(v)); continue; }
-    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    if (k.startsWith("on")) { if (v) el.addEventListener(k.slice(2), v); }      // « ip && (() => …) » donne un texte vide quand il n'y a pas d'adresse
     else if (k === "class") el.className = v;
     else if (k === "value" || k === "checked" || k === "disabled" || k === "selected") el[k] = v;
     else el.setAttribute(k, v === true ? "" : v);

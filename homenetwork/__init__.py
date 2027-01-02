@@ -1,3 +1,3 @@
 """homenetwork : petite interface web pour administrer dnsmasq."""
 
-VERSION = "2.9.0"
+VERSION = "2.9.1"
