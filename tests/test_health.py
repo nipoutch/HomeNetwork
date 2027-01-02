@@ -254,8 +254,9 @@ def test_bells(tmp_path, monkeypatch):
         post("alerts/bell", {"ip": "127.0.0.1", "on": True})
         mine = {x["kind"]: x for x in app.watch.subjects()}
         assert mine["port"]["test"]()[0] and mine["port"]["name"] == f"Le port {port} de nas (127.0.0.1)" and mine["machine"]["name"] == "nas (127.0.0.1)"
+    app.watch.survey({f"port:127.0.0.1:{port}"})
     good, _, why = mine["port"]["test"]()
-    assert not good and why == "la machine refuse la connexion"
+    assert not good and why == "la machine est en ligne, mais refuse la connexion"
     assert "dhcp" not in mine                       # ce serveur ne distribue rien : on ne cherche pas de rival
     page = c.get("/api/alerts/page").json
     # Délais : commun, machine, port ; et ce que le bandeau montre.
@@ -267,13 +268,13 @@ def test_bells(tmp_path, monkeypatch):
     guest = app.test_client()
     post("login", {"user": "invite", "password": "motdepasse-essai"}, guest)
     assert post("alerts/wait", {"minutes": 1}, guest).status_code == 403 and guest.get("/api/address/127.0.0.1").json["waits"] is None
-    app.ports.check()
-    assert c.get("/api/presence").json["faults"] == {"127.0.0.1": "port"} and c.get("/api/state").json["faults"] == []      # trop récent pour le bandeau
-    app.ports.results["127.0.0.1", port]["down"] -= 60
-    fault, = c.get("/api/state").json["faults"]
-    assert (fault["ip"], fault["port"], fault["name"]) == ("127.0.0.1", port, "nas (127.0.0.1)") and 59 < fault["for"] < 90
-    app.presence.hosts["127.0.0.1"] = {"up": False, "since": time.time() - 90, "ms": None, "macs": []}
-    assert [x["port"] for x in c.get("/api/state").json["faults"]] == [0]         # la machine est muette : elle parle pour ses ports
+    seen = lambda who=c, **q: who.get("/api/presence", query_string=q).json  # noqa: E731
+    assert seen()["faults"] == {"127.0.0.1": "port"} and seen()["alerts"] is None           # la case rougit tout de suite ; le bandeau attend que la surveillance confirme
+    app.watch.step()
+    fault, = [x for x in seen()["alerts"] if x["kind"] == "port"]
+    assert (fault["ip"], fault["port"], fault["name"], fault["state"]) == ("127.0.0.1", port, "nas (127.0.0.1)", "closed") and 0 <= fault["for"] < 30
+    assert seen(guest, only="10.0.0.1")["hosts"] == {} and [x["id"] for x in seen(guest, only="")["alerts"]] == [x["id"] for x in seen()["alerts"]]      # ses adresses seulement, mais toutes les pannes
+    assert "faults" not in c.get("/api/state").json                                          # une seule source
     app.watch.forget("127.0.0.1")
     assert app.watch.bells == {"127.0.0.1": {"machine": False, "ports": [port]}} and "machine:127.0.0.1" not in app.watch.waits
     app.watch.ring("127.0.0.1", 0, True)
@@ -282,7 +283,7 @@ def test_bells(tmp_path, monkeypatch):
     post("ports/host", {"ip": "127.0.0.1", "ports": []})
     assert app.watch.bells == {"127.0.0.1": {"machine": True, "ports": []}}
     say = next(x for x in app.watch.subjects() if x["id"] == "disque")["say"]
-    assert say(False, "97 % utilisés")[1].endswith("est presque plein : 97 % utilisés.") and say(True, "x")[0] == "Le disque a de nouveau de la place"
+    assert say(False, "97 % utilisés", "")[1].endswith("est presque plein : 97 % utilisés.") and say(True, "x", "")[0] == "Le disque a de nouveau de la place"
     for bad in ({"ip": "x"}, {"ip": "127.0.0.1", "port": 99999}, {"service": "absent"}):
         assert post("alerts/bell", {**bad, "on": True}).status_code == 400
     other = app.test_client()

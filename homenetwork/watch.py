@@ -2,17 +2,22 @@
 
 Une fois par minute, dans un fil à part :
 
-  1. chaque service de l'accueil est ouvert à son adresse directe. Toute réponse HTTP suffit, même
+  1. « survey » mesure les ports et les machines surveillés, et range le résultat là où l'interface le lit (ports.py, presence.py) ;
+  2. chaque service de l'accueil est ouvert à son adresse directe. Toute réponse HTTP suffit, même
      « connectez-vous » ; une erreur 5xx ou un silence comptent comme une panne ;
-  2. dnsmasq et les reverse proxies sont interrogés de la même façon ;
-  3. ce qui a changé depuis la dernière annonce part par chaque canal réglé (webhook, ntfy, e-mail), en un seul message par passage.
+  3. dnsmasq et les reverse proxies sont interrogés de la même façon ;
+  4. « standing » dit ce qui est en panne, pour le bandeau ; ce qui a changé depuis la dernière annonce part par chaque canal réglé
+     (webhook, ntfy, e-mail), en un seul message par passage.
 
-Une panne n'est annoncée qu'au deuxième échec de suite, et après le délai choisi (« waits »), compté depuis le premier échec. Une
-coupure plus courte n'est pas annoncée, son retour non plus. Au premier passage, ce qui est déjà en panne ne
-déclenche rien : on ne signale que les changements.
+Une panne est confirmée au deuxième échec de suite, quinze secondes après le premier. Le bandeau la montre aussitôt ; l'alerte part au même
+moment, ou après le délai choisi (« waits »), compté depuis le premier échec. Une coupure plus courte n'est pas annoncée, son retour non plus.
+Au premier passage, ce qui est déjà en panne ne déclenche pas d'alerte : on n'annonce que les changements.
+
+Une mesure faite ailleurs (passage de présence, test à la main) qui dit autre chose que la surveillance la réveille : voir glance().
 """
 from __future__ import annotations
 
+import errno
 import http.client
 import json
 import os
@@ -27,7 +32,7 @@ from .conf import ConfError, check_int, check_ip
 from .health import Unknown
 from .notify import CHANNELS, Partly, request
 from .update import read_json, write_private
-from .lang import N, T, again, later, several
+from .lang import N, T, again, later, reason, several
 
 EVERY, AGAIN = 60, 15          # secondes entre deux passages ; avant de vérifier une panne
 WAIT = 6                       # au-delà, un service est jugé muet
@@ -41,7 +46,7 @@ MOST = 200                     # messages en attente par canal
 GROUPS = [
     (N("DNS et DHCP"), [
         ("dnsmasq", N("dnsmasq arrêté ou rétabli"), N("Le réseau n'a plus de noms ni d'adresses.")),
-        ("amont", N("Serveurs DNS en amont muets"), N("dnsmasq tourne, mais Internet ne répond plus aux demandes de noms.")),
+        ("amont", N("DNS d'Internet sans réponse, puis rétabli"), N("dnsmasq tourne, mais les serveurs DNS d'Internet qu'il interroge ne répondent plus.")),
         ("plage", N("Plage DHCP presque pleine"), N("À partir de 90 % d'adresses prises.")),
         ("dhcp", N("Un autre serveur DHCP répond"), N("Souvent celui de la box, après une mise à jour. Cherché chaque heure.")),
         ("conflit", N("Conflit d'adresse"), N("Deux cartes réseau répondent à la même adresse."))]),
@@ -52,8 +57,8 @@ GROUPS = [
         ("version", N("Nouvelle version de dnsmasq ou de HomeNetwork"), ""),
         ("connexion", N("Essais répétés de mot de passe sur HomeNetwork"), "")]),
     (N("Réseau"), [
-        ("machine", N("Machine surveillée muette ou de retour"), N("Celles que vous choisissez plus bas.")),
-        ("port", N("Port surveillé fermé ou rétabli"), N("Ceux que vous choisissez plus bas.")),
+        ("machine", N("Machine hors ligne, puis de nouveau en ligne"), N("Celles que vous choisissez plus bas.")),
+        ("port", N("Port fermé ou sans réponse, puis rétabli"), N("Ceux que vous choisissez plus bas.")),
         ("appareil", N("Nouvel appareil sur le réseau"), "")]),
     (N("Services publiés"), [
         ("service", N("Service en panne ou rétabli"), N("Ceux que vous choisissez plus bas.")),
@@ -64,6 +69,7 @@ LATER = ("connexion", "version", "amont", "plage", "dhcp", "conflit", "disque", 
 ONCE = 7 * DAY                 # un conflit d'adresse qui va et vient ne se redit pas avant une semaine
 DELAYED = ("machine", "port", "service", "proxy", "amont")      # pannes qui suivent le délai. L'arrêt de dnsmasq s'annonce toujours tout de suite
 LONGEST = 1440                 # minutes
+SURE = 10                      # secondes au moins entre le premier échec et celui qui confirme la panne
 CALM = 180                     # une machine qui revient a ce temps pour relancer ses services, avant qu'on parle de ses ports
 
 
@@ -82,8 +88,7 @@ def look(url: str, ip: str = "") -> tuple[bool, float, str]:
     except socket.gaierror:
         return False, 0, later("son nom ne mène à aucune adresse")
     except (http.client.HTTPException, OSError, ValueError) as e:
-        text = getattr(e, "strerror", None) or type(e).__name__
-        return False, 0, {"No route to host": later("machine introuvable sur le réseau")}.get(text, later("connexion impossible sur le port {0} ({1})", port, text))
+        return False, 0, later("machine introuvable sur le réseau") if getattr(e, "errno", 0) == errno.EHOSTUNREACH else later("connexion impossible sur le port {0} ({1})", port, reason(e))
 
 
 def touch(ip: str, ports: tuple[int, ...] = (443, 80)) -> tuple[bool, float, str]:
@@ -100,16 +105,20 @@ def touch(ip: str, ports: tuple[int, ...] = (443, 80)) -> tuple[bool, float, str
 
 def lasting(seconds: float) -> str:
     minutes = max(1, round(seconds / 60))
-    return T("{0} min", minutes) if minutes < 60 else T("{0} h {1}", minutes // 60, f'{minutes % 60:02d}') if minutes < 1440 else several(minutes // 1440, "{0} jour", "{0} jours")
+    return T("{0} min", minutes) if minutes < 60 else T("{0} h {1}", minutes // 60, f'{minutes % 60:02d}') if minutes < 1440 else several(minutes // 1440, T("{0} jour"), T("{0} jours"))
 
 
 class Watch:
     """« subjects » donne ce qu'il faut tester : [{id, kind, name, test, quiet, tail}], « facts » le reste :
-    {"new": nouveaux appareils, "certs": certificats utilisés}. « resolve » trouve une adresse sans passer par le DNS."""
+    {"new": nouveaux appareils, "certs": certificats utilisés}. « resolve » trouve une adresse sans passer par le DNS.
 
-    def __init__(self, folder: str, subjects, facts, resolve, hostname: str = ""):
+    Un sujet peut aussi donner : « under », l'identifiant de sa machine ; « heirs », ceux des ports pour lesquels une machine parle ; « say », ses
+    propres phrases ; « first », s'il s'annonce même au premier passage ; « read », si son test relit la mesure faite par « survey » ;
+    « plain », ce que le bandeau doit savoir de lui."""
+
+    def __init__(self, folder: str, subjects, facts, resolve, hostname: str = "", survey=lambda wanted: None):
         self.path, self.memory = os.path.join(folder, "alerts.json"), os.path.join(folder, "alerts-state.json")
-        self.subjects, self.facts, self.resolve, self.hostname = subjects, facts, resolve, hostname
+        self.subjects, self.facts, self.resolve, self.hostname, self.survey = subjects, facts, resolve, hostname, survey
         saved, past = read_json(self.path) or {}, read_json(self.memory) or {}
         # « url » et « kinds » : le format d'avant la 2.10, que les versions plus anciennes savent lire.
         self.ways: dict[str, dict] = {"webhook": {"url": saved["url"]} if saved.get("url") else saved.get("webhook", {}), "ntfy": saved.get("ntfy", {}), "mail": saved.get("mail", {})}
@@ -128,9 +137,11 @@ class Watch:
         self.queue: list[dict] = past.get("queue", [])             # messages pas encore partis, un par canal
         self.known: dict[str, str] = past.get("known", {})         # dernière adresse des serveurs d'envoi : l'arrêt de dnsmasq s'annonce sans DNS
         self.state: dict[str, dict] = {}                           # id → {ok, since, ms, why, fails, back}
+        self.standing: dict[str, dict] | None = None               # pannes en cours : id → {kind, since, why…}. None : pas encore de premier passage
+        self.read: list[dict] = []                                 # sujets dont le test ne fait que relire une mesure
         self.errors: dict[str, str] = {}
         self.sent: dict[str, float] = {}
-        self.broken = ""                                           # la surveillance elle-même
+        self.broken = self.odd = ""                                # la surveillance elle-même ; ce qui a cloché pendant le passage en cours
         self.lock, self.wake = threading.Lock(), threading.Event()
 
     # -- réglages ------------------------------------------------------------------
@@ -167,7 +178,7 @@ class Watch:
     def save(self, channels: dict | None, kinds=None) -> None:
         """Un canal absent ne change pas. Coupé (« on » à faux), il garde ses réglages, sans même les contrôler. « kinds » : ce que tous reçoivent."""
         fresh, on = dict(self.ways), set(self.on)
-        for k, x in (channels or {}).items():
+        for k, x in (channels if isinstance(channels, dict) else {}).items():
             if k not in CHANNELS or not isinstance(x, dict):
                 raise ConfError(T("Ce canal d'alerte n'existe pas."))
             if x.get("on") and set(x) > {"on"}:
@@ -181,14 +192,14 @@ class Watch:
                     self.errors.pop(k, None)
                     self.sent.pop(k, None)
             self.ways, self.on = fresh, [k for k in CHANNELS if k in on]
-            if kinds is not None:
+            if isinstance(kinds, (list, dict)):
                 self.off = {c: [k for k in KINDS if k not in kinds] for c in CHANNELS}
             self._write()
             self._remember()
 
     def route(self, kind, channel, on: bool) -> None:
         """Ce canal reçoit, ou non, cette sorte d'alerte."""
-        if kind not in KINDS or channel not in CHANNELS:
+        if str(kind) not in KINDS or str(channel) not in CHANNELS:
             raise ConfError(T("Ce canal d'alerte n'existe pas."))
         with self.lock:
             self.off = {**self.off, channel: [k for k in KINDS if (k == kind and not on) or (k != kind and k in self.off[channel])]}
@@ -218,10 +229,15 @@ class Watch:
             self._write()
 
     def wait_of(self, s: dict) -> int:
-        """Secondes à attendre pour ce sujet : son délai, sinon celui de sa machine, sinon le délai commun."""
+        """Secondes à attendre pour ce sujet : son délai, sinon celui de sa machine, sinon le délai commun.
+
+        Une machine parle aussi pour ses ports : elle est annoncée au plus court des délais de ce qui a une cloche chez elle.
+        """
         if s["kind"] not in DELAYED:
             return 0
-        return 60 * next((self.waits[k] for k in (s["id"], s.get("under"), "") if k in self.waits), 0)
+        own = lambda *keys: next((self.waits[k] for k in (*keys, "") if k in self.waits), 0)  # noqa: E731
+        ports = [own(p, s["id"]) for p in s.get("heirs", ())]
+        return 60 * min([*ports, *([own(s["id"], s.get("under"))] if s["kind"] == "machine" or not ports else [])])
 
     def trim(self, ip: str, ports: list[int]) -> None:
         """Un port qu'on ne surveille plus n'a plus ni cloche ni délai."""
@@ -237,7 +253,10 @@ class Watch:
             self.delay("machine:" + ip, None)
 
     def _remember(self) -> None:
-        write_private(self.memory, json.dumps({"told": self.told, "queue": self.queue, "known": self.known, "boot": self.boot, "down": self.down}, ensure_ascii=False))
+        try:
+            write_private(self.memory, json.dumps({"told": self.told, "queue": self.queue, "known": self.known, "boot": self.boot, "down": self.down}, ensure_ascii=False))
+        except OSError as e:                       # disque plein : les alertes partent quand même, à commencer par celle qui le dit
+            self.odd = T("L'état des alertes n'a pas pu être enregistré : {0}", reason(e))
 
     # -- envoi -----------------------------------------------------------------------
 
@@ -267,7 +286,7 @@ class Watch:
 
     def test(self, channel: str, settings: dict) -> None:
         """Envoie un essai avec ces réglages, sans les enregistrer."""
-        if channel not in CHANNELS or not isinstance(settings, dict):
+        if str(channel) not in CHANNELS or not isinstance(settings, dict):
             raise ConfError(T("Ce canal d'alerte n'existe pas."))
         ready = CHANNELS[channel].clean(settings, self.ways[channel])
         if not ready:
@@ -311,28 +330,39 @@ class Watch:
                 return s["test"]()
             except Unknown:
                 return None
+            except Exception as e:                 # un test qui plante n'arrête pas les autres
+                self.odd = T("{0} n'a pas pu être vérifié : {1}", s["name"], e)
+                return None
         with ThreadPoolExecutor(8) as pool:
             results = list(pool.map(measure, subjects))
-        now = time.time()
+        now, state, down = time.time(), dict(self.state), dict(self.down)
         for s, result in zip(subjects, results):
-            old = self.state.get(s["id"], {"ok": None, "since": now, "fails": 0})
+            key = s["id"]
+            old = state.get(key, {"ok": None, "since": now, "fails": 0})
             if result is None:                     # pas mesurable : on ne dit plus rien, ni bien ni mal
-                self.state = {k: v for k, v in self.state.items() if k != s["id"]}
-                self.down.pop(s["id"], None)
+                state.pop(key, None)
+                down.pop(key, None)
                 continue
             good, ms, why = result
             fails = 0 if good else old["fails"] + 1
-            ok = True if good else False if fails > 1 else old["ok"]
             if good:
-                self.down.pop(s["id"], None)
+                down.pop(key, None)
             else:
-                self.down.setdefault(s["id"], now)
+                down.setdefault(key, now)
+            ok = True if good else False if fails > 1 and now - down[key] >= min(SURE, AGAIN) else old["ok"]
             # « back » : revenu d'une panne, et non vu pour la première fois.
-            self.state = {**self.state, s["id"]: {"ok": ok, "since": old["since"] if ok == old["ok"] else now, "ms": ms, "why": why, "fails": fails,
-                                                  "back": old["ok"] is False if ok and not old["ok"] else bool(ok and old.get("back"))}}
+            state[key] = {"ok": ok, "since": old["since"] if ok == old["ok"] else now, "ms": ms, "why": why, "fails": fails,
+                          "back": old["ok"] is False if ok and not old["ok"] else bool(ok and old.get("back"))}
+        self.state, self.down = state, down        # remplacés d'un bloc : l'interface les lit pendant ce temps
+
+    def _measure(self, wanted: set[str] | None) -> None:
+        try:
+            self.survey(wanted)
+        except Exception as e:                     # le reste (dnsmasq, services, disque) se vérifie sans elle
+            self.odd = T("Les machines et les ports n'ont pas pu être vérifiés : {0}", e)
 
     def _hushed(self, s: dict, now: float) -> bool:
-        """Un port dont la machine est muette, ou vient de revenir : c'est elle qu'on annonce, pas chacun de ses ports."""
+        """Un port dont la machine est hors ligne, ou vient de revenir : c'est elle qu'on annonce, pas chacun de ses ports."""
         x = self.state.get(s.get("under", ""))
         return bool(x) and (x["ok"] is False or x["fails"] > 0 or x["back"] and now - x["since"] < CALM)
 
@@ -340,6 +370,27 @@ class Watch:
         """Début de la panne. Pour un port, pas avant le retour de sa machine : avant, c'est elle qui manquait."""
         machine = self.state.get(s.get("under", ""))
         return max(self.down.get(s["id"], now), machine["since"] if machine and machine["back"] else 0)
+
+    def _stand(self, subjects: list[dict]) -> None:
+        """Ce qui est en panne en ce moment : confirmé, et pas seulement la suite d'une autre panne.
+
+        Les ports et les machines surveillés y sont toujours ; le reste, seulement si quelqu'un veut en être prévenu. Ce qui est annoncé est donc aussi à l'écran.
+        """
+        now = time.time()
+        self.standing = {s["id"]: {"kind": s["kind"], "since": self._since(s, now), "why": x["why"], "name": s["name"], **s.get("plain", {})} for s in subjects
+                         if (x := self.state.get(s["id"])) and x["ok"] is False and not self._hushed(s, now)
+                         and (s.get("read") or not s["quiet"] and self.wants(s["kind"]))}
+
+    def glance(self) -> None:
+        """Une mesure vient d'être faite ailleurs. Si elle dit autre chose que la surveillance, celle-ci vérifie tout de suite, sans attendre la minute suivante."""
+        for s in self.read:
+            x = self.state.get(s["id"])
+            try:
+                if x and x["ok"] is not None and s["test"]()[0] != x["ok"]:
+                    self.wake.set()
+                    return
+            except Unknown:
+                continue
 
     def events(self, subjects: list[dict], facts: dict, now: float) -> list[dict]:
         """Ce qui a changé depuis la dernière annonce. Un sujet « first » s'annonce même si c'était déjà le cas au premier passage."""
@@ -358,7 +409,7 @@ class Watch:
                 title, text = (T("{0} répond de nouveau", name), T("{0} répond de nouveau, après {1} de panne.", name, lasting(now - before['since']))) if x["ok"] \
                     else (T("{0} ne répond plus", name), (T("{0} ne répond plus depuis {1} : {2}.", name, lasting(now - start), x['why']) if now - start >= 2 * EVERY else T("{0} ne répond plus : {1}.", name, x['why'])) + (" " + tail if tail else ""))
                 if "say" in s:
-                    title, text = s["say"](x["ok"], x["why"])
+                    title, text = s["say"](x["ok"], x["why"], lasting(now - before["since"]) if x["ok"] and before else lasting(now - start) if now - start >= 2 * EVERY else "")
                 out.append({"type": s["kind"], "ok": x["ok"], "id": s["id"], "name": name, "url": s.get("url", ""), **({"ip": s["ip"]} if s.get("ip") else {}), "title": title, "message": text})
         ids = {s["id"] for s in subjects}
         for d in facts["new"]:
@@ -410,15 +461,21 @@ class Watch:
         return out
 
     def step(self) -> None:
-        subjects = self.subjects()
+        subjects, self.odd = self.subjects(), ""
         before = (self.told, self.boot, dict(self.down))
         self.state = {s["id"]: self.state[s["id"]] for s in subjects if s["id"] in self.state}
         self.down = {s["id"]: self.down[s["id"]] for s in subjects if s["id"] in self.down}
+        self.read = [s for s in subjects if s.get("read")]
+        self._measure(None)
         self.run_tests(subjects)
-        doubtful = [s for s in subjects if self.state.get(s["id"], {}).get("fails") == 1]
-        if doubtful and not self.wake.wait(AGAIN):
+        self._stand(subjects)
+        doubtful = [s for s in subjects if (x := self.state.get(s["id"])) and x["fails"] and x["ok"] is not False]
+        if doubtful:
+            time.sleep(AGAIN)
+            self._measure({s["id"] for s in doubtful})
             self.run_tests(doubtful)
-        now = time.time()
+            self._stand(subjects)                  # avant l'envoi, qui peut prendre du temps : l'écran ne doit pas être en retard sur l'alerte
+        now, self.broken = time.time(), self.odd
         found = self.events(subjects, self.facts(), now)
         with self.lock:
             if found:
@@ -429,6 +486,7 @@ class Watch:
             if found or before != (self.told, self.boot, self.down):
                 self._remember()
         self.flush()
+        self.broken = self.odd
 
     def start(self) -> None:
         def loop():
@@ -436,7 +494,6 @@ class Watch:
                 start = time.monotonic()
                 try:
                     self.step()
-                    self.broken = ""
                 except Exception as e:             # la surveillance ne s'arrête pas pour un fichier illisible
                     self.broken = T("Surveillance interrompue : {0}", e)
                 self.wake.wait(max(5, EVERY - (time.monotonic() - start)))

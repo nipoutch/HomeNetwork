@@ -25,7 +25,7 @@ from .conf import ConfError
 from .store import Store
 from .system import outside, run
 from .update import DAY, read_json, write_private
-from .lang import T, log as note
+from .lang import T, log as note, reason
 
 NAMES = ("dnsmasq-base", "dnsmasq-base-lua", "dnsmasq", "dnsmasq-utils")
 WAIT = ["-o", "DPkg::Lock::Timeout=120"]           # une mise à jour automatique du système peut être en cours
@@ -220,7 +220,7 @@ class Package:
             except ConfError as e:
                 self.error = str(e)
             except (OSError, ValueError, subprocess.SubprocessError) as e:
-                self.error = T("Échec inattendu : {0}", e)
+                self.error = T("Échec inattendu : {0}", reason(e))
             finally:
                 self.step = ""
                 self.lock.release()

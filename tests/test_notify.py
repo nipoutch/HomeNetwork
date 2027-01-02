@@ -122,7 +122,8 @@ def ntfy():
             self.server.got.append((self.path, self.headers.get("Authorization"), data))
             self.send_response(self.server.code)
             self.end_headers()
-            self.wfile.write(self.server.text or json.dumps({"id": "x", "topic": data["topic"]}).encode())
+            # Comme le vrai : il répète tout le message reçu.
+            self.wfile.write(self.server.text or json.dumps({"id": "x", "time": 1, "expires": 2, "event": "message", **data}, ensure_ascii=False).encode())
 
         def log_message(self, *a):
             pass
@@ -234,7 +235,7 @@ def test_ntfy(watch, ntfy):
     assert path == "/" and auth is None and m == {"topic": "maison", "title": "photo ne répond plus", "message": "photo ne répond plus : panne.", "tags": ["warning"], "priority": 5, "click": "https://photo.maison.lan"}
     send(watch, "ntfy", {"url": ntfy.url, "topic": "maison", "auth": "token", "secret": TOKEN}, {**EVENT, "ok": True}, {**EVENT, "ok": True, "url": "https://b", "message": "é" * 4000})
     _, auth, m = ntfy.got.pop()
-    assert auth == "Bearer " + TOKEN and m["priority"] == 3 and "click" not in m and len(m["message"].encode()) < 4096 and m["message"].endswith("…")
+    assert auth == "Bearer " + TOKEN and m["priority"] == 3 and "click" not in m and 3700 < len(m["message"].encode()) < 4096 and m["message"].endswith("…")
     send(watch, "ntfy", {"url": ntfy.url, "topic": "maison", "auth": "password", "user": "moi", "secret": SECRET})
     assert base64.b64decode(ntfy.got.pop()[1].split()[1]).decode() == f"moi:{SECRET}"
 

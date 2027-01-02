@@ -2,6 +2,29 @@
 
 **English** | [Français](CHANGELOG.fr.md)
 
+## 2.10.0-beta.5
+Beta version.
+
+- Notification, banner, map and address details read the same measurement: they change together. Before, the alert left while the screen still said “open”, sometimes until a manual refresh.
+- An open page updates itself within a few seconds, and at once when you come back to its tab.
+- Monitored machines and ports are tested every minute in any case, even when the check is set to “on demand”. A machine that ignores pings is online if one of its ports answers.
+- Clearer words: a machine is “online” or “offline”, a port is “open”, “closed” or “not responding”, with what to make of it. The legend of the map has three groups: the square, the bar,
+  the red square. “Monitored addresses” is now called “Map addresses”.
+- The banner also shows outages of dnsmasq, Internet DNS, services and reverse proxies, if an active channel reports them, and a disk or a memory almost full, in yellow.
+- DNS page: a single record without an IPv4 address (TXT, MX, SRV, zone, alias to an outside name…) was enough to replace it with an error message. This defect is also in 2.9.0.
+- Home page and notifications: an address badly written in NPM, or by hand in a dnsmasq file, could keep the whole page from showing.
+- ntfy: a long message was taken for a failure, and sent again and again.
+- Full disk: you can still sign in and receive alerts. A change that cannot be written no longer leaves half-changed files, and an interrupted import puts everything back.
+- Export: a blocklist over 5 MB was missing without a word. The limit is 32 MB, and anything above it is reported.
+- Import: alerts already sent by the old server are no longer taken over, nor is the name of its dnsmasq service. A dnsmasq that was stopped before a failed import stays stopped.
+- After a new password or turning on two-factor authentication, the page could go back to the sign-in screen. And on the home page, a session that was over left the menus displayed.
+- “Query the running configuration” shows long answers in full, such as those of a TXT record.
+- SSH connections: when sending a key, a warning from the machine, if any, was not displayed.
+- Home page: a tile leading to a port that is not a website kept searching for its icon forever.
+- Phone: the history, the settings in a Proxmox container and the guided setup were wider than the screen. In German, the details of an address were cut off on the right.
+- A few words stayed in French in the other languages, and system errors in English.
+- Diagnostic folder: one more file, with what the monitoring measured and reported. It contains no secret.
+
 ## 2.10.0-beta.4
 Beta version.
 

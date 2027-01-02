@@ -283,7 +283,7 @@ def test_full_disk(tmp_path, monkeypatch, full):
     assert not U.apply_job(str(update / "job.json"))
     assert service.runs and (code / "marque").read_text() == "avant" and (state / "notes.json").read_text() == "avant" and (tmp_path / "unit").read_text() == "avant"
     last = json.loads((update / "last.json").read_text())
-    assert not last["ok"] and "No space left" in last["error"] and "a été remise" in last["error"]
+    assert not last["ok"] and "le disque est plein" in last["error"] and "a été remise" in last["error"]
     assert sorted(os.listdir(tmp_path / "opt")) == ["homenetwork"]
 
 

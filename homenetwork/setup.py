@@ -21,7 +21,7 @@ from .conf import Config, ConfError
 from .presence import MOST
 from .system import run
 from .update import read_json, write_private
-from .lang import T
+from .lang import T, reason
 
 STEPS = ("ecoute", "noms", "dhcp", "surveillance", "proxy", "accueil", "alertes", "compte", "fin")
 MODES = ("simple", "avance")
@@ -127,8 +127,8 @@ def names(conf: Config, data: dict) -> dict:
         raise ConfError(T("Indiquez au moins un serveur DNS en amont, par exemple 1.1.1.1."))
     now = C.read_settings(conf)
     old, mine = now["scalars"]["domain"].split(",")[0].lower(), facts(conf)["own"]
-    if mine in servers:
-        raise ConfError(T("{0} est ce serveur lui-même : il se poserait la question sans fin.", mine))
+    if loop := next((x for x in servers if x == mine or (a := ipaddress.ip_address(x.split("%")[0])).is_loopback or a.is_unspecified), ""):
+        raise ConfError(T("{0} est ce serveur lui-même : il se poserait la question sans fin.", loop))
     here = {s["addr"]: s for s in now["lists"]["server"] if not s["domain"]}
     kept = [s for s in now["lists"]["server"] if s["domain"] and not (s["domain"].lower() == old != domain and not s["addr"])]
     if domain.endswith(HOME) and not any(s["domain"].lower() == domain for s in kept):
@@ -254,5 +254,5 @@ def rivals(wait: float = 3.0) -> list[dict]:
                 if got and got["server"] not in own:
                     found[got["server"]] = got
     except OSError as e:
-        raise ConfError(T("La vérification n'a pas pu se faire ({0}).", e.strerror or e))
+        raise ConfError(T("La vérification n'a pas pu se faire ({0}).", reason(e)))
     return list(found.values())

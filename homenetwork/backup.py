@@ -32,18 +32,19 @@ from . import VERSION
 from .address import KNOWN, WAITING, bare, in_ranges, move_address, neighbours
 from .address import cards as network_cards
 from .conf import CRITICAL, RUNS, bare_key, split_comment, tokens, usual_place
-from .store import CONFIG, DEFAULTS, NAME, ConfError, Store, atomic_write, sha
+from .store import CONFIG, DEFAULTS, NAME, ConfError, Store, atomic_write, sha, write_all
 from .system import detached, dnsmasq, interface, run
 from .update import read_json, write_private
-from .lang import T, current, log as note, set_default, several
+from .lang import T, current, log as note, reason, set_default, several
 
 MAGIC = b"HOMENETWORK1\n"
-SKIP = {"update", "secret", "running.json", "ssh-reponse", "export.json", "import", "sessions.json", WAITING, KNOWN}      # propres à cette machine, ou refaits au démarrage
+SKIP = {"update", "secret", "running.json", "ssh-reponse", "export.json", "import", "sessions.json", "alerts-state.json", WAITING, KNOWN}      # propres à cette machine, ou refaits au démarrage
 KEEP = ("update", "secret", "import", "sessions.json")                    # ce que cette machine garde quand elle importe
-MINE = ("state_dir", "app_dir", "app_service", "unit_file", "systemctl", "journalctl", "systemd_run", "dnsmasq", "repo", "github_api")      # réglages qui décrivent cette machine, et d'où viennent ses mises à jour
+MINE = ("state_dir", "service", "app_dir", "app_service", "unit_file", "systemctl", "journalctl", "systemd_run", "dnsmasq", "repo", "github_api")      # réglages qui décrivent cette machine, et d'où viennent ses mises à jour
 SHORT = 10                     # longueur minimale de la phrase de passe
 FORMAT = "HomeNetwork, configuration complète"
 LIMIT = 64 * 1024 * 1024      # taille d'un export, au plus
+BIG = 32 * 1024 * 1024        # un fichier plus gros (liste de blocage énorme) reste où il est, et on le dit
 
 
 # --------------------------------------------------------------------------
@@ -103,14 +104,19 @@ def _machine() -> dict:
     return {"host": socket.gethostname(), "cards": network_cards(), "gateway": gateway}
 
 
-def _files(store: Store, config: str) -> list[str]:
-    """Fichiers de la machine à emporter, en service (pas les modifications en attente, gardées à part)."""
+class NotRestored(ConfError):
+    """L'import a échoué, et tout n'a pas pu être remis."""
+
+
+def _files(store: Store, config: str) -> tuple[list[str], list[str]]:
+    """Fichiers de la machine à emporter, en service (pas les modifications en attente, gardées à part), et ceux qui sont trop gros."""
     conf = store.config(live=True)
     out = [*conf.files, "/etc/default/dnsmasq", store.lease_file(), config]
     for ln in conf.lines:                          # script DHCP, liste de serveurs… cités par la configuration
         if ln.role == "conf" and ln.key not in ("log-facility", "pid-file"):
             out += [t for t in tokens(ln.value) if t.startswith("/") and t.count("/") > 1]
-    return [p for p in dict.fromkeys(out) if os.path.isfile(p) and os.path.getsize(p) < 5_000_000]
+    found = [p for p in dict.fromkeys(out) if os.path.isfile(p)]
+    return [p for p in found if os.path.getsize(p) <= BIG], [p for p in found if os.path.getsize(p) > BIG]
 
 
 def export(store: Store, phrase: str, config: str = CONFIG) -> tuple[str, bytes, dict]:
@@ -118,8 +124,8 @@ def export(store: Store, phrase: str, config: str = CONFIG) -> tuple[str, bytes,
     if len(phrase or "") < SHORT:
         raise ConfError(T("La phrase de passe doit faire au moins {0} caractères : ce fichier contient vos mots de passe.", SHORT))
     state, now, machine = store.s["state_dir"], time.time(), _machine()
-    files = _files(store, config)
-    manifest = {"config": config, "version": VERSION, "time": now, "machine": machine, "files": files, "conf": [p for p, role in store.config(live=True).files.items() if role == "conf"], "settings": {k: store.s[k] for k in ("dnsmasq_conf", "hosts", "state_dir")},
+    files, left = _files(store, config)
+    manifest = {"config": config, "version": VERSION, "time": now, "machine": machine, "files": files, "left": left, "conf": [p for p, role in store.config(live=True).files.items() if role == "conf"], "settings": {k: store.s[k] for k in ("dnsmasq_conf", "hosts", "state_dir")},
                 "users": len(read_json(os.path.join(state, "users.json")) or {}), "ssh": len(read_json(os.path.join(state, "ssh.json")) or {})}
     inside = io.BytesIO()
     with store.lock, tarfile.open(fileobj=inside, mode="w:gz") as tar:
@@ -246,6 +252,8 @@ class Import:
                     raise ConfError(T("Export refusé : il remplacerait /{0}, qui n'a rien à voir avec dnsmasq.", rest))
                 if (size := size + m.size) > 4 * LIMIT:
                     raise ConfError(T("Export refusé : contenu anormalement gros."))
+                if root == "state" and rest.partition("/")[0] in SKIP:       # export d'une version plus ancienne, ou fabriqué exprès
+                    continue
                 self.entries[m.name] = (m, tar.extractfile(m).read())
         self.old = json.loads(self.entries.pop("manifest.json")[1])
         # Les réglages de l'ancien serveur, à la place de ceux d'ici.
@@ -303,6 +311,7 @@ class Import:
         self.done, self.todo, self.warn = [], [], []
         state, stamp, alive = self.full["state_dir"], time.strftime("%Y%m%d-%H%M%S"), self.alive()
         store = Store(self.mine)
+        running = store.active()
         # Fichiers de dnsmasq d'ici que l'export n'a pas : laissés en place, ils se mélangeraient à sa configuration.
         here = store.config(live=True)
         self.extra = sorted({ln.path for ln in here.lines if ln.role == "conf"} - set(self.texts))
@@ -319,20 +328,28 @@ class Import:
                         tar.add(p, p.lstrip("/"))
             self._write(state, aside)
             problem = Store(self.full).check()
-        except Exception:
-            if moved:
+        except Exception as e:
+            if moved:                              # en premier : cela rend la place dont le reste a besoin
                 shutil.rmtree(state, ignore_errors=True)
                 os.rename(aside, state)
-                if os.path.exists(tar := os.path.join(state, "avant-import.tar.gz")):
-                    os.unlink(tar)
-            for p, kept in before.items():
-                self._put_back(p, kept)
-            store.restart()
+            lost, copy = [p for p, kept in before.items() if not self._put_back(p, kept)], os.path.join(state, "avant-import.tar.gz")
+            if not lost and os.path.exists(copy):
+                os.unlink(copy)
+            if running:
+                store.restart()
+            if lost:
+                raise NotRestored(T("L'import a échoué ({0}), et ces fichiers n'ont pas pu être remis : {1}. Leur copie est dans {2}.", reason(e), ", ".join(lost), copy)) from e
             raise
         self.done.append(T("Configuration de {0} importée, avec ses comptes, ses noms et ses baux. L'ancienne est gardée dans {1}.", self.old['machine']['host'], aside))
         if self.extra:
             self.done.append(T("Fichiers de dnsmasq absents de l'export, retirés : ") + ", ".join(self.extra) + ".")
-        self._finish(Store(self.full), problem, alive, state)
+        if left := self.old.get("left"):
+            self.warn.append(T("Trop gros, ces fichiers ne sont pas dans l'export : {0}. Recopiez-les depuis l'ancien serveur.", ", ".join(left)))
+        try:
+            self._finish(Store(self.full), problem, alive, state)
+        except OSError as e:
+            self.good = False
+            self.warn.append(T("La configuration est en place, mais la fin de l'import a échoué : {0}.", reason(e)))
         return {"ok": not problem and self.good, "done": self.done, "todo": self.todo, "warn": self.warn, "log": self.log}
 
     @staticmethod
@@ -342,16 +359,22 @@ class Import:
         with open(path, "rb") as f:
             return f.read(), os.stat(path)
 
-    @staticmethod
-    def _put_back(path: str, kept: tuple[bytes, os.stat_result] | None) -> None:
-        if kept is None:
-            if os.path.isfile(path):
-                os.unlink(path)
-            return
-        with open(path, "wb") as f:
-            f.write(kept[0])
-        os.chmod(path, kept[1].st_mode & 0o7777)
-        os.chown(path, kept[1].st_uid, kept[1].st_gid)
+    @classmethod
+    def _put_back(cls, path: str, kept: tuple[bytes, os.stat_result] | None) -> bool:
+        """Remet un fichier comme il était, sans le réécrire s'il n'a pas changé. Faux si c'est impossible."""
+        try:
+            now = cls._keep(path)
+            if kept is None:
+                if now:
+                    os.unlink(path)
+                return True
+            if not now or now[0] != kept[0]:
+                atomic_write(path, kept[0].decode("utf-8", "surrogateescape"))
+            os.chmod(path, kept[1].st_mode & 0o7777)
+            os.chown(path, kept[1].st_uid, kept[1].st_gid)
+            return True
+        except OSError:
+            return False
 
     def _adapt(self, path: str, text: str) -> str:
         for a, b in self.renamed.items():
@@ -359,20 +382,23 @@ class Import:
         return text
 
     def _write(self, state: str, aside: str) -> None:
-        for p in self.extra:
-            os.unlink(p)
+        texts = {}
         for p, text in self.texts.items():
-            info = self.entries["machine" + p][0]
             os.makedirs(os.path.dirname(p), exist_ok=True)
             if p == self.full["hosts"] and os.path.exists(p):
                 with open(p, encoding="utf-8", errors="surrogateescape") as f:
                     text = merge_hosts(text, f.read())
-            atomic_write(p, self._adapt(p, text))
+            texts[p] = self._adapt(p, text)
+        write_all(texts)
+        for p in texts:
+            info = self.entries["machine" + p][0]
             os.chmod(p, info.mode & 0o777)            # jamais de bit setuid
             try:
-                shutil.chown(p, info.uname or None, info.gname or None)
-            except (LookupError, ValueError):          # ce compte n'existe pas ici : le fichier reste à root
+                shutil.chown(p, info.uname or "root", info.gname or "root")
+            except LookupError:                        # ce compte n'existe pas ici : le fichier reste à root
                 pass
+        for p in self.extra:
+            os.unlink(p)
         for name, (_, data) in self.entries.items():
             if name.startswith("state/"):
                 target = os.path.join(state, name[len("state/"):])
@@ -512,13 +538,16 @@ def job(path: str) -> bool:
     service = interface(settings)
     service.stop()
     try:
-        result = Import.opened(data, settings, todo["config"]).run(todo["keep"], todo["cards"])
-    except Exception as e:  # noqa: BLE001              quoi qu'il arrive, l'interface doit repartir et le dire
-        result = {"ok": False, "failed": True, "done": [], "todo": [], "log": "", "warn": [T("L'import a échoué ({0}). La configuration d'avant a été remise.", e)]}
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    write_private(os.path.join(folder, "resultat.json"), json.dumps({"id": todo["id"], "time": time.time(), **result}, ensure_ascii=False))
-    service.forgive()
-    service.start()
+        try:
+            result = Import.opened(data, settings, todo["config"]).run(todo["keep"], todo["cards"])
+        except Exception as e:  # noqa: BLE001
+            result = {"ok": False, "failed": True, "done": [], "todo": [], "log": "",
+                      "warn": [str(e) if isinstance(e, NotRestored) else T("L'import a échoué ({0}). La configuration d'avant a été remise.", reason(e))]}
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        write_private(os.path.join(folder, "resultat.json"), json.dumps({"id": todo["id"], "time": time.time(), **result}, ensure_ascii=False))
+    finally:                                           # quoi qu'il arrive, même un compte rendu impossible à écrire, l'interface repart
+        service.forgive()
+        service.start()
     return result["ok"]
 
 

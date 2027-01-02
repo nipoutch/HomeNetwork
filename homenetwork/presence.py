@@ -15,6 +15,9 @@ Trois états :
   down  ne répond plus depuis plus longtemps.
 
 Une adresse absente de la liste n'a jamais répondu depuis le démarrage de HomeNetwork.
+
+Les machines surveillées (une cloche, ou un port surveillé) sont en plus mesurées chaque minute par watch.py, quelle que soit la fréquence
+des passages. note() reporte ces mesures ici : le plan et les alertes disent donc toujours la même chose.
 """
 from __future__ import annotations
 
@@ -31,7 +34,7 @@ from .conf import Config, ConfError, networks, reservations
 from .devices import Book
 from .system import run
 from .update import read_json, write_private
-from .lang import T
+from .lang import T, reason
 
 GRACE = 600                    # orange pendant dix minutes, puis gris
 INTERVALS = (0, 10, 30, 60, 120, 300, 600, 1800)      # secondes ; 0 = à la demande
@@ -204,6 +207,9 @@ class Presence:
         self.scope: list[str] = saved.get("scope", [])         # réseaux choisis ; vide : ceux où dnsmasq distribue des adresses
         self.covered: list[tuple[int, int]] | None = None      # adresses vérifiées, en intervalles
         self.hosts: dict[str, dict] = {}
+        self.apart: dict[str, dict] = {}       # machines surveillées qui ne sont pas parmi les adresses vérifiées
+        self.vouched: set[str] = set()         # machines surveillées qui ignorent le ping, mais dont un port répond : elles sont donc en ligne
+        self.change = threading.Lock()         # un passage et une mesure de la surveillance peuvent finir en même temps
         self.last = 0.0
         self.began, self.took = 0.0, 4.0       # début du passage en cours ; durée du précédent, pour en montrer l'avancement
         self.error = ""
@@ -256,17 +262,42 @@ class Presence:
         """Cette adresse fait-elle partie de celles qu'on vérifie ?"""
         return ":" not in ip and any(a <= int(ipaddress.IPv4Address(ip)) <= b for a, b in self.ranges())
 
+    @staticmethod
+    def _next(old: dict | None, up: bool, ms: float | None, macs: list[str], now: float) -> dict:
+        """État suivant d'une machine. « since » est la date du dernier changement, « at » celle de la mesure."""
+        if up:
+            return {"up": True, "since": old["since"] if old and old["up"] else now, "ms": ms, "macs": macs, "at": now}
+        return {"up": False, "since": old["since"] if old and not old["up"] else now, "ms": None, "macs": old["macs"] if old else [], "at": now}
+
     def record(self, targets: list[str], found: dict[str, float], now: float, macs: dict[str, list[str]] | None = None) -> None:
-        """Reporte le résultat d'un passage ; « since » est la date du dernier changement d'état."""
+        """Reporte le résultat d'un passage complet."""
         hosts, macs = {}, macs or {}
-        for ip in targets:
-            old = self.hosts.get(ip)
-            if ip in found or ip in macs:
-                hosts[ip] = {"up": True, "since": old["since"] if old and old["up"] else now, "ms": found.get(ip),
-                             "macs": macs.get(ip, [])}
-            elif old:
-                hosts[ip] = old if not old["up"] else {"up": False, "since": now, "ms": None, "macs": old["macs"]}
-        self.hosts, self.last = hosts, now
+        with self.change:
+            for ip in targets:
+                old, up = self.hosts.get(ip), ip in found or ip in macs or ip in self.vouched
+                if up or old:
+                    hosts[ip] = self._next(old, up, found.get(ip), macs.get(ip, []), now)
+            self.hosts, self.last = hosts, now
+
+    def note(self, ips: list[str], found: dict[str, float], macs: dict[str, list[str]], now: float, expected: set[str]) -> None:
+        """Reporte la mesure de quelques machines surveillées. « expected » : celles dont le silence veut dire qu'elles sont hors ligne, même jamais vues."""
+        with self.change:
+            hosts, apart = dict(self.hosts), {ip: x for ip, x in self.apart.items() if not self.watches(ip)}
+            for ip in ips:
+                old, up = self.find(ip), ip in found or ip in macs or ip in self.vouched
+                if up or old or ip in expected:
+                    # Vue au ping seulement : ses cartes réseau restent celles du dernier passage en ARP.
+                    (hosts if self.watches(ip) else apart)[ip] = self._next(old, up, found.get(ip), macs.get(ip) or (old or {}).get("macs", []), now)
+            self.hosts, self.apart = hosts, apart
+
+    def keep(self, ips: list[str]) -> None:
+        """Les machines surveillées, maintenant : hors des adresses vérifiées, on ne retient plus rien des autres."""
+        with self.change:
+            self.apart = {ip: x for ip, x in self.apart.items() if ip in ips}
+
+    def find(self, ip: str) -> dict | None:
+        """Dernière mesure d'une machine. Rien : jamais vue depuis le démarrage."""
+        return self.hosts.get(ip) or self.apart.get(ip)
 
     def scan(self) -> None:
         asked = time.time()
@@ -284,17 +315,18 @@ class Presence:
                 self.book.observe(macs, self.store.leases(), reservations(conf), time.time())
                 self.took = max(0.5, time.time() - self.began)
             except OSError as e:
-                self.error = T("Vérification impossible depuis ce serveur : {0}.", e.strerror or e)
+                self.error = T("Vérification impossible depuis ce serveur : {0}.", reason(e))
 
     def forget(self, ip: str) -> None:
         """On ne s'attend plus à voir cette adresse : elle redevient une case vide."""
-        self.hosts = {k: x for k, x in self.hosts.items() if k != ip}
+        with self.change:
+            self.hosts, self.apart = ({k: x for k, x in table.items() if k != ip} for table in (self.hosts, self.apart))
 
     def status(self) -> dict:
         now = time.time()
         return {"interval": self.interval, "last": self.last, "now": now, "error": self.error, "busy": self.lock.locked(), "elapsed": max(0.0, now - self.began), "took": self.took, "ranges": self.ranges(), "hosts": {
             ip: {"state": "up" if h["up"] else "lost" if now - h["since"] < GRACE else "down",
-                 "since": h["since"], "ms": h["ms"]} for ip, h in self.hosts.items()}}
+                 "since": h["since"], "ms": h["ms"]} for ip, h in {**self.apart, **self.hosts}.items()}}
 
     def set_interval(self, value) -> None:
         if value not in INTERVALS:
@@ -314,7 +346,8 @@ class Presence:
                     raise ConfError(T("{0} et {1} se recouvrent.", label, other))
         self.scope = [label for *_, label in found]
         kept = set(self.targets(self.store.config(live=True)))
-        self.hosts = {ip: x for ip, x in self.hosts.items() if ip in kept}
+        with self.change:
+            self.hosts = {ip: x for ip, x in self.hosts.items() if ip in kept}
         self._save()
 
     def _save(self) -> None:

@@ -177,6 +177,22 @@ def test_session_ends(app, clock):
     assert 29 <= days <= 31 and one != two and len(Sessions(s.path).open) <= 2
 
 
+def test_cookie_is_sent_once(app, clock):
+    """Renvoyé avec chaque réponse, le cookie d'une réponse en retard remplaçait celui d'un nouveau mot de passe : le navigateur se retrouvait déconnecté."""
+    c, late = app.test_client(), app.test_client(use_cookies=False)
+    old = login(c).headers["Set-Cookie"].split(";")[0]
+    for _ in range(6):                                                 # il ne s'use pas pour autant : trois jours de suite, sans se reconnecter
+        clock.skip(SLEEP - 60)
+        said = c.get("/api/me")
+        assert said.status_code == 200 and "Set-Cookie" not in said.headers
+    new = c.post("/api/me/password", json={"current": GOOD, "password": "un-autre-bon-mot"}, headers=HEAD).headers["Set-Cookie"].split(";")[0]
+    said = late.get("/api/me", headers={"Cookie": old})
+    assert said.status_code == 401 and "Set-Cookie" not in said.headers and new != old
+    assert c.get("/api/me").status_code == 200
+    clock.skip(SLEEP + 1)
+    assert c.get("/api/me").status_code == 401
+
+
 def test_other_sessions(app):
     a, b, other = session_of(app), session_of(app, ip="10.0.0.10"), session_of(app, "invite")
     assert [x["ip"] for x in a.get("/api/me").json["others"]] == ["10.0.0.10"]

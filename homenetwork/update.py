@@ -19,6 +19,7 @@ se change que dans /etc/homenetwork/config.json, pas depuis l'interface.
 """
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
@@ -26,6 +27,7 @@ import re
 import shutil
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -35,7 +37,7 @@ from . import VERSION
 from .conf import ConfError
 from .store import NAME
 from .system import detached, interface, reload, run
-from .lang import T, current, set_default
+from .lang import T, current, reason, set_default
 
 MAX_ARCHIVE = 30 * 1024 * 1024
 DAY = 86400
@@ -67,11 +69,16 @@ def read_json(path: str) -> dict | None:
         return None
 
 
-def write_private(path: str, text: str) -> None:
-    tmp = path + ".tmp"
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+def write_private(path: str, text: str | bytes) -> None:
+    """Écrit un fichier d'un bloc, lisible de root seulement. Interrompue ou sans place, l'écriture laisse l'ancien intact."""
+    fd, tmp = tempfile.mkstemp(prefix=".homenetwork-", dir=os.path.dirname(path))      # un nom à soi : deux écritures en même temps ne se mélangent pas
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode() if isinstance(text, str) else text)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def code_version(folder: str) -> str:
@@ -150,9 +157,8 @@ class Updater:
                 429: T("GitHub a reçu trop de requêtes de votre connexion. Réessayez dans une heure."),
                 404: T("Aucune version trouvée sur GitHub."),
             }.get(e.code, T("GitHub a répondu une erreur {0}.", e.code))) from None
-        except OSError as e:
-            reason = getattr(e, "reason", None) or e
-            raise ConfError(T("GitHub est injoignable depuis ce serveur ({0}).", reason)) from None
+        except (OSError, http.client.HTTPException) as e:
+            raise ConfError(T("GitHub est injoignable depuis ce serveur ({0}).", reason(e.reason if isinstance(getattr(e, "reason", None), BaseException) else e))) from None
         if len(data) > limit:
             raise ConfError(T("La réponse de GitHub est anormalement grosse, rien n'a été installé."))
         return data
@@ -342,7 +348,7 @@ def copy_data(state: str, folder: str) -> None:
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder, mode=0o700)
     for name in os.listdir(state):
-        if name in STAY or name.endswith(".tmp"):
+        if name in STAY or name.endswith(".tmp") or name.startswith(".homenetwork-"):
             continue
         full, target = os.path.join(state, name), os.path.join(folder, name)
         if os.path.isdir(full) and not os.path.islink(full):
@@ -434,7 +440,7 @@ def apply_job(path: str, timeout: float = 25) -> bool:
         if not _answers(job, job["version"], start, timeout):
             error = T("La nouvelle version n'a pas démarré.")
     except OSError as e:
-        error = T("Remplacement impossible : {0}.", e)
+        error = T("Remplacement impossible : {0}.", reason(e))
     log = ""
     if error:
         log = service.journal(30, dates=False)

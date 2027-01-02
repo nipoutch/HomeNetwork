@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 import tarfile
+import urllib.parse
 
 import pytest
 
@@ -272,3 +273,84 @@ def test_import_from_the_service_page(place, monkeypatch):
     assert place.app().users.get("papa") and sorted(os.listdir(place.state / "import")) == ["resultat.json"]
     lines = place.log.read_text().splitlines()
     assert lines.index("stop homenetwork") < lines.index("stop dnsmasq") < lines.index("start homenetwork")
+
+
+def test_big_files_are_announced(place, monkeypatch, capsys):
+    """Une liste de blocage trop grosse n'est pas emportée : l'export et l'import le disent."""
+    (place.tmp / "blocage").write_text("0.0.0.0 pub.example\n" * 200)
+    place.files(CONF + f"addn-hosts={place.tmp}/blocage\n")
+    place.config.write_text(json.dumps(place.settings))
+    app = place.app()
+    name, blob, made = export(app.store, PHRASE, str(place.config))
+    assert f"{place.tmp}/blocage" in made["files"] and made["left"] == []
+    monkeypatch.setattr(B, "BIG", 2000)
+    admin = place.app()
+    admin.users.create("chef", "motdepasse-essai", "admin")
+    res = client(admin, "chef")("export", {"phrase": PHRASE})
+    assert json.loads(urllib.parse.unquote(res.headers["X-Left-Out"])) == [f"{place.tmp}/blocage"] and not any("blocage" in n for n in opened(res.data))
+    out = B.Import(res.data, PHRASE, place.settings, str(place.config)).run()
+    assert out["ok"] and out["warn"] == [f"Trop gros, ces fichiers ne sont pas dans l'export : {place.tmp}/blocage. Recopiez-les depuis l'ancien serveur."]
+
+
+def test_leftovers_of_another_machine_are_ignored(place):
+    """Alertes déjà dites, sessions, clé de session : propres à l'ancien serveur, même dans un export fait par une version plus ancienne."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=io.BytesIO(B.unseal(B.sealed(place.export), PHRASE))) as old, tarfile.open(fileobj=data, mode="w:gz") as new:
+        for m in old:
+            new.addfile(m, old.extractfile(m))
+        for name in ("state/alerts-state.json", "state/secret", "state/update/info.json", "state/autre.json"):
+            info = tarfile.TarInfo(name)
+            info.size = 2
+            new.addfile(info, io.BytesIO(b"{}"))
+    place.fresh()
+    settings = {**place.settings, "service": "dnsmasq-maison"}           # le nom du service est celui d'ici
+    found = B.Import.opened(data.getvalue(), settings, str(place.config))
+    assert "state/autre.json" in found.entries and not [n for n in found.entries if n.split("/")[1] in ("alerts-state.json", "secret", "update")]
+    assert found.run()["ok"] and place.calls()[-1] == "restart dnsmasq-maison"
+
+
+def no_space(monkeypatch, when):
+    """Plus de place dès que « when » le dit, pour les fichiers de configuration."""
+    real = B.write_all
+
+    def write_all(texts):
+        if when(texts):
+            raise OSError(28, "No space left on device")
+        real(texts)
+    monkeypatch.setattr(B, "write_all", write_all)
+    monkeypatch.setattr(B, "atomic_write", lambda path, text: write_all({path: text}))
+
+
+def test_import_on_a_full_disk(place, monkeypatch):
+    place.fresh()
+    (place.tmp / "systemctl").write_text((place.tmp / "systemctl").read_text().replace("exit 0", '[ "$1" != is-active ]'))      # dnsmasq était arrêté
+    before = (place.text(), place.text("hosts"), place.text("conf.d/90-interface.conf"), place.config.read_text(), sorted(os.listdir(place.state)))
+    with monkeypatch.context() as m:
+        no_space(m, lambda texts: len(texts) > 1)
+        with pytest.raises(OSError):
+            B.Import(place.export, PHRASE, place.settings, str(place.config)).run()
+    assert before == (place.text(), place.text("hosts"), place.text("conf.d/90-interface.conf"), place.config.read_text(), sorted(os.listdir(place.state)))
+    assert place.calls() == ["stop dnsmasq"]                                # arrêté avant, arrêté après
+    # Pire : rien ne peut plus s'écrire au moment de tout remettre. La copie reste, et on dit où.
+    with monkeypatch.context() as m:
+        m.setattr(B, "sha", lambda t: 1 / 0)
+        broken = []
+        no_space(m, lambda texts: bool(broken) or broken.extend(texts) or False)
+        with pytest.raises(B.NotRestored, match=r"n'ont pas pu être remis : .*/c, .*avant-import\.tar\.gz"):
+            B.Import(place.export, PHRASE, place.settings, str(place.config)).run()
+    with tarfile.open(place.state / "avant-import.tar.gz") as tar:
+        assert tar.extractfile(str(place.tmp / "c").lstrip("/")).read() == b"# neuf\n"
+
+
+def test_the_interface_always_comes_back(place, monkeypatch):
+    """Le compte rendu ne peut pas s'écrire : HomeNetwork repart quand même."""
+    place.fresh()
+    folder = place.state / "import"
+    folder.mkdir()
+    (folder / "donnees").write_bytes(B.unseal(B.sealed(place.export), PHRASE))
+    (folder / "job.json").write_text(json.dumps({"id": "x", "keep": False, "cards": True, "settings": {**B.DEFAULTS, **place.settings}, "config": str(place.config), "lang": "fr"}))
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(B, "write_private", lambda *a: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    with pytest.raises(OSError):
+        B.job(str(folder / "job.json"))
+    assert place.calls()[0] == "stop homenetwork" and place.calls()[-1] == "start homenetwork"

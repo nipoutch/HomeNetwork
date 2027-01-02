@@ -7,9 +7,11 @@ langue, sans toucher au code. outils/langues.py vérifie que rien ne manque.
 from __future__ import annotations
 
 import contextvars
+import errno
 import json
 import os
 import re
+import socket
 
 LANGS = {"en": "English", "fr": "Français", "es": "Español", "it": "Italiano", "de": "Deutsch", "pt": "Português"}
 FRESH = "en"                   # sur une installation neuve, jusqu'à ce qu'on en choisisse une autre
@@ -77,6 +79,21 @@ def later(text: str, *args) -> Said:
 def again(said: str) -> str:
     """Le même texte, dans la langue de qui le lit maintenant."""
     return T(said.key, *map(again, said.args)) if isinstance(said, Said) else said
+
+
+REASONS = {
+    errno.ENOSPC: N("le disque est plein"), errno.EDQUOT: N("le disque est plein"), errno.EROFS: N("le disque est en lecture seule"),
+    errno.EACCES: N("accès refusé"), errno.EPERM: N("accès refusé"), errno.ENOENT: N("il n'existe pas"),
+    errno.ECONNREFUSED: N("connexion refusée"), errno.ECONNRESET: N("connexion coupée"), errno.EPIPE: N("connexion coupée"), errno.ETIMEDOUT: N("pas de réponse"),
+    errno.EHOSTUNREACH: N("machine introuvable sur le réseau"), errno.ENETUNREACH: N("réseau injoignable"), errno.EADDRNOTAVAIL: N("réseau injoignable")}
+
+
+def reason(e: BaseException) -> str:
+    """Pourquoi le système a refusé, dans la langue de qui le lira. Les cas rares restent dans les mots du système, en anglais."""
+    known = N("nom introuvable") if isinstance(e, socket.gaierror) else N("pas de réponse") if isinstance(e, TimeoutError) else REASONS.get(getattr(e, "errno", None) or 0)
+    text = later(known) if known else getattr(e, "strerror", None) or str(e) or type(e).__name__
+    path = getattr(e, "filename", None)
+    return later("{0} : {1}", path, text) if isinstance(path, str) and ".homenetwork-" not in path else text      # un fichier provisoire ne dit rien à personne
 
 
 def several(n: int, one: str, many: str, *args) -> str:

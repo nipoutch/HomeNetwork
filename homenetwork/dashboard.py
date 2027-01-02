@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -125,8 +126,27 @@ def clean_text(value, most: int) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()[:most]
 
 
+def _texts(value) -> list[str]:
+    return [str(x) for x in value] if isinstance(value, list) else []
+
+
+def site(scheme: str, host: str, port) -> str:
+    """Adresse directe d'un service, comme NPM l'appelle. Une adresse IPv6 y prend des crochets."""
+    return f"{scheme}://[{host}]:{port}" if host.count(":") > 1 and not host.startswith("[") else f"{scheme}://{host}:{port}"
+
+
+def host_of(url: str) -> str:
+    """Nom ou adresse de la machine. Vide si l'adresse est mal écrite : dans NPM, c'est un texte libre."""
+    try:
+        return urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
+
+
 def shown_host(url: str) -> str:
     """Nom et port d'une adresse, comme un navigateur les montre : sans le port ordinaire."""
+    if not host_of(url):
+        return url.partition("://")[2]
     u = urllib.parse.urlsplit(url)
     host = u.netloc.rpartition("@")[2].lower()
     return host.removesuffix({"http": ":80", "https": ":443"}.get(u.scheme, " "))
@@ -178,11 +198,14 @@ def _opener(check: bool):
 def fetch(url: str, limit: int, check: bool = False) -> tuple[bytes, str]:
     """(contenu, adresse finale). Lève OSError ou ValueError en cas d'échec."""
     req = urllib.request.Request(url, headers={"User-Agent": f"Mozilla/5.0 HomeNetwork/{VERSION}", "Accept": "*/*"})
-    with _opener(check).open(req, timeout=5) as res:
-        data = res.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError(T("réponse trop grosse"))
-        return data, res.geturl()
+    try:
+        with _opener(check).open(req, timeout=5) as res:
+            data = res.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError(T("réponse trop grosse"))
+            return data, res.geturl()
+    except http.client.HTTPException as e:         # ce port ne parle pas HTTP, ou la réponse est coupée
+        raise OSError(type(e).__name__) from None
 
 
 def from_library(slug: str) -> bytes:
@@ -252,7 +275,7 @@ class Dashboard:
                 mine = self.custom.get(s["name"], {})
                 out[s["name"]] = {
                     "id": s["name"], "own": False, "name": s["short"], "title": s["short"], "renamed": bool(mine.get("title")),
-                    "proxy": f"{'https' if n['certificate_id'] else 'http'}://{s['name']}", "direct": f"{n['scheme']}://{n['host']}:{n['port']}",
+                    "proxy": f"{'https' if n['certificate_id'] else 'http'}://{s['name']}", "direct": site(n["scheme"], n["host"], n["port"]),
                     "first": "direct" if mine.get("direct") else "proxy", "quiet": bool(mine.get("quiet")), "watched": True}
         for ident, t in self.custom.items():
             if t.get("clock"):
@@ -330,7 +353,7 @@ class Dashboard:
             if ident != BASE and page["rule"] not in RULES[1:]:
                 raise ConfError(T("Choisissez ce que cette page doit montrer."))
             if page["rule"] == "pick":
-                page["ids"] = [i for i in dict.fromkeys(str(i) for i in data.get("ids") or []) if not GROUP.fullmatch(i)][:500]
+                page["ids"] = [i for i in dict.fromkeys(_texts(data.get("ids"))) if not GROUP.fullmatch(i)][:500]
             if old and page["rule"] in ("all", "pick"):
                 page |= {k: old[k] for k in ("sizes", "groups") if old.get(k)}
             if page["rule"] == "pick" and page.get("groups"):      # les groupes gardent leur place, et perdent les tuiles retirées de la page
@@ -338,7 +361,7 @@ class Dashboard:
                 page["ids"] = kept + [i for i in page["ids"] if i not in kept]
                 page["groups"] = {n: {**g, "ids": [i for i in g["ids"] if i in page["ids"]]} for n, g in page["groups"].items()}
             if page["rule"] == "text":
-                page["words"] = [w for w in (str(w).strip().lower()[:60] for w in data.get("words") or []) if w][:20]
+                page["words"] = [w for w in (w.strip().lower()[:60] for w in _texts(data.get("words"))) if w][:20]
                 if not page["words"]:
                     raise ConfError(T("Indiquez au moins un mot à chercher."))
             place = self.pages.index(old) if old else len(self.pages)
@@ -539,10 +562,7 @@ class Dashboard:
 
     def _keep(self, ident: str, data: bytes, product: str, chosen: bool) -> None:
         if data:
-            tmp = self._file(ident) + ".tmp"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, self._file(ident))
+            write_private(self._file(ident), data)
         self.found[ident] = {"type": image_type(data), "product": product, "tried": time.time(), "chosen": chosen}
         self._index()
 
@@ -620,8 +640,12 @@ class Dashboard:
         def one(t):
             raw, product = self.look(t["direct"], t["name"])
             with self.lock:
-                if not self.found.get(t["id"], {}).get("chosen"):     # choisie entre-temps : on n'y touche pas
+                if self.found.get(t["id"], {}).get("chosen"):         # choisie entre-temps : on n'y touche pas
+                    return
+                try:
                     self._keep(t["id"], raw, product, False)
+                except OSError:                    # disque plein : on réessaiera demain, pas à chaque affichage de l'accueil
+                    self.found[t["id"]] = {"type": "", "product": product, "tried": time.time(), "chosen": False}
 
         def work():
             try:

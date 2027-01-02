@@ -1,18 +1,20 @@
 """Noms courts, verdict sur un nom et dossier de diagnostic, avec un vrai dnsmasq."""
 import base64
 import io
+import json
 import os
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from homenetwork import conf as C, diagnostic as G  # noqa: E402
+from homenetwork import conf as C, diagnostic as G, dnsquery  # noqa: E402
 from homenetwork.web import create_app  # noqa: E402
 
 CTL = """#!/bin/bash
@@ -30,7 +32,8 @@ case "$1" in restart) stop; start;; start) start;; stop) stop;; is-active) alive
 def web(tmp_path):
     if not shutil.which("dnsmasq"):
         pytest.skip("dnsmasq absent")
-    for port in range(15353, 16353):                       # libre en UDP et en TCP, et hors des ports que le système distribue
+    first = 15353 + 200 * int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:])      # essais lancés en parallèle : chacun ses ports
+    for port in range(first, first + 200):                 # libre en UDP et en TCP, et hors des ports que le système distribue
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp, socket.socket() as tcp:
             try:
                 udp.bind(("127.0.0.1", port))
@@ -146,6 +149,10 @@ def test_masker():
 
 def test_folder(web):
     web.app.proxies.get("1").saved.update(token="JETONSECRET", url="http://10.0.0.80:81", email="moi@maison.lan")
+    w = web.app.watch
+    w.ways.update(ntfy={"url": "http://ntfy.maison.lan", "topic": "SUJETSECRET", "auth": "token", "secret": "tk_JETONNTFY"}, webhook={"url": "http://n8n/webhook/CHEMINSECRET"})
+    w.on, w.errors, w.told = ["ntfy"], {"ntfy": "smtp.x refuse l'expéditeur moi@maison.lan"}, {"mac:3c:22:fb:10:9a:07": {"ok": True, "since": 0}, "dnsmasq": {"ok": True, "since": 0}}
+    w.standing = {"port:10.0.0.5:22": {"kind": "port", "since": 5, "why": "fermé", "name": "nas"}}
     add(web, "neuf")
     code, res = web("diagnostic", {"devices": True, "journal": True, "mask": True})
     assert code == 200
@@ -155,13 +162,16 @@ def test_folder(web):
     assert files["dns-check.txt"].startswith("1 noms répondent comme prévu, 0 non.")
     whole = "\n".join(files.values())
     hashes = [u["password"] for u in web.app.users._read().values()]
-    for secret in ("hunter2", "JETONSECRET", "moi@maison.lan", "10:9a:07", "secret-visite", web.app.secret_key, *hashes):
+    notes = json.loads(files["notifications.json"])
+    assert list(notes["outages"]) == ["port:10.0.0.5:22"] and notes["channels"]["ntfy"] == {"on": True, "muted_kinds": [], "last_sent": None, "error": "smtp.x refuse l'expéditeur (hidden)"} and len(notes["told"]) == 2
+    for secret in ("hunter2", "JETONSECRET", "SUJETSECRET", "JETONNTFY", "CHEMINSECRET", "moi@maison.lan", "10:9a:07", "secret-visite", web.app.secret_key, *hashes):
         assert secret not in whole, secret
     assert "3c:22:fb:00:00:01" in files["leases.txt"] and "DHCPACK" in files["log-dnsmasq.txt"] and "started" in files["log-dnsmasq.txt"]
     with zipfile.ZipFile(io.BytesIO(base64.b64decode(res["zip"]))) as z:
         assert {n.partition("/")[2] for n in z.namelist()} == set(files)
-    small = {f["name"] for f in web("diagnostic", {"devices": False, "journal": False})[1]["files"]}
-    assert not small & {"leases.txt", "devices.json", "log-dnsmasq.txt"}
+    small = {f["name"]: f["text"] for f in web("diagnostic", {"devices": False, "journal": False})[1]["files"]}
+    assert list(json.loads(small["notifications.json"])["told"]) == ["dnsmasq"]
+    assert not set(small) & {"leases.txt", "devices.json", "log-dnsmasq.txt"}
     assert web.client("invite")("diagnostic", {})[0] == 403
 
 
@@ -173,3 +183,27 @@ def test_check_names_reports_the_gap(web):
     text = G.check_names(web.app.store.config(), ("127.0.0.1", port), {})
     assert "absent.maison.lan : attendu 10.0.0.6, obtenu REFUSED" in text and text.startswith("1 noms répondent")
     assert isinstance(C.records(conf), list)
+
+
+def test_long_answer(web):
+    """Une réponse de plus de 512 octets ne tient pas dans un paquet : la question est reposée en TCP."""
+    texts = ["x" * 250, "y" * 250, "z" * 250]
+    with open(web.app.store.s["dnsmasq_conf"], "a") as f:
+        f.write("txt-record=long.maison.lan," + ",".join(texts) + "\n")
+    web("service/restart", {})
+    status, res = web("dns/query", {"name": "long.maison.lan", "type": "TXT"})
+    assert status == 200 and [a["value"] for a in res["answers"]] == [" ".join(texts)]
+
+
+def test_unreadable_answer(monkeypatch):
+    """Ce qui répond sur le port 53 n'est pas forcément un serveur DNS."""
+    for answer in (b"", b"\0", b"\x81\x80\0\x01", b"\x81\x80\0\x01\0\x01\0\0\0\0\x03nas\0\0\x01\0\x01\xc0\x0c\0\x01\0\x01\0\0\0\x09\0\x07abc", b"\x81\x80\0\x01\0\0\0\0\0\0\xc0\x0c"):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind(("127.0.0.1", 0))
+
+            def reply(s=s, answer=answer):
+                msg, who = s.recvfrom(2048)
+                s.sendto(msg[:2] + answer, who)
+            threading.Thread(target=reply, daemon=True).start()
+            with pytest.raises(OSError, match="illisible"):
+                dnsquery.query("nas", "A", *s.getsockname(), timeout=2)

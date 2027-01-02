@@ -1,6 +1,7 @@
 """Ports TCP surveillés : une liste par adresse, et des listes toutes prêtes pour les remplir.
 
-Le test ouvre une connexion et la referme aussitôt, sans rien envoyer. Il suit la fréquence de la vérification de présence.
+Le test ouvre une connexion et la referme aussitôt, sans rien envoyer. La surveillance (watch.py) le refait chaque minute, chaque passage de
+présence aussi. « results » garde la dernière mesure, d'où qu'elle vienne : c'est elle que lisent le plan, la fiche, le bandeau et les alertes.
 """
 from __future__ import annotations
 
@@ -98,20 +99,30 @@ class Ports:
             self.presets = [p for p in self.presets if p["id"] != ident]
             self._save()
 
-    def check(self, ip: str = "", port: int = 0) -> None:
-        """Teste tout, une adresse, ou un seul de ses ports."""
-        todo = [(a, p) for a, ports in self.hosts.items() if ip in ("", a) for p in ports if port in (0, p)]
+    def check(self, ip: str = "", port: int = 0, only: set[tuple[str, int]] | None = None) -> None:
+        """Teste tout, une adresse, un seul de ses ports, ou ceux de « only »."""
+        todo = [(a, p) for a, ports in self.hosts.items() if ip in ("", a) for p in ports if port in (0, p) and (only is None or (a, p) in only)]
         if not todo:
             return
+
+        def test(key: tuple[str, int]) -> tuple[float, str, float | None]:
+            began = time.time()
+            return began, *probe(*key)
         with ThreadPoolExecutor(min(64, len(todo))) as pool:
-            found = list(pool.map(lambda x: probe(*x), todo))
+            found = list(pool.map(test, todo))
         now = time.time()
         with self.lock:
-            for key, (state, ms) in zip(todo, found):
-                if key[1] in self.hosts.get(key[0], ()):           # retiré pendant le test
-                    old = self.results.get(key)
-                    self.results[key] = {"state": state, "ms": ms, "at": now, "since": old["since"] if old and old["state"] == state else now,
-                                         "down": 0 if state == "open" else old and old["down"] or now}
+            for key, (began, state, ms) in zip(todo, found):
+                old = self.results.get(key)
+                # Retiré pendant le test, ou testé depuis par quelqu'un d'autre : un silence met trois secondes à se constater.
+                if key[1] not in self.hosts.get(key[0], ()) or old and old["at"] > began:
+                    continue
+                self.results[key] = {"state": state, "ms": ms, "at": now, "since": old["since"] if old and old["state"] == state else now,
+                                     "down": 0 if state == "open" else old and old["down"] or now}
+
+    def of(self, ip: str) -> list[dict]:
+        """Dernières mesures des ports surveillés d'une machine."""
+        return [x for p in self.hosts.get(ip, ()) if (x := self.results.get((ip, p)))]
 
     def status(self) -> dict[str, list[dict]]:
         with self.lock:

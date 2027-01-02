@@ -57,6 +57,12 @@ def _read_data(msg: bytes, typ: int, pos: int, size: int) -> str:
     return raw.hex()
 
 
+def _by_tcp(msg: bytes, server: str, port: int, timeout: float) -> bytes:
+    with socket.create_connection((server, port), timeout) as s, s.makefile("rb") as f:
+        s.sendall(struct.pack(">H", len(msg)) + msg)
+        return f.read(struct.unpack(">H", f.read(2).ljust(2, b"\0"))[0])
+
+
 def query(name: str, typ: str, server: str = "127.0.0.1", port: int = 53, klass: int = 1, timeout: float = 3) -> dict:
     labels = [x.encode("idna") if not x.isascii() else x.encode() for x in name.strip(".").split(".") if x]
     if any(len(x) > 63 for x in labels) or not labels:
@@ -73,15 +79,20 @@ def query(name: str, typ: str, server: str = "127.0.0.1", port: int = 53, klass:
             res = s.recv(4096)
             if res[:2] == ident:
                 break
-    flags, qd, an = struct.unpack(">HHH", res[2:8])
-    pos = 12
-    for _ in range(qd):
-        pos = _read_name(res, pos)[1] + 4
-    answers = []
-    for _ in range(an):
-        owner, pos = _read_name(res, pos)
-        t, _, ttl, size = struct.unpack(">HHIH", res[pos:pos + 10])
-        pos += 10
-        answers.append({"name": owner, "type": NAMES.get(t, str(t)), "ttl": ttl, "value": _read_data(res, t, pos, size)})
-        pos += size
+    if len(res) > 2 and res[2] & 2:                # trop longue pour un paquet : la même question, en TCP
+        res = _by_tcp(msg, server, port, timeout)
+    try:
+        flags, qd, an = struct.unpack(">HHH", res[2:8])
+        pos = 12
+        for _ in range(qd):
+            pos = _read_name(res, pos)[1] + 4
+        answers = []
+        for _ in range(an):
+            owner, pos = _read_name(res, pos)
+            t, _, ttl, size = struct.unpack(">HHIH", res[pos:pos + 10])
+            pos += 10
+            answers.append({"name": owner, "type": NAMES.get(t, str(t)), "ttl": ttl, "value": _read_data(res, t, pos, size)})
+            pos += size
+    except (struct.error, IndexError, ValueError):
+        raise OSError(T("réponse illisible")) from None
     return {"rcode": RCODES.get(flags & 15, str(flags & 15)), "local": bool(flags & 0x0400), "answers": answers}

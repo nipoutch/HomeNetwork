@@ -408,9 +408,14 @@ class Edits:
 _LABEL = r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
 
 
+def fields(data) -> dict:
+    """Champs d'un formulaire : des textes et des cases cochées, quoi qu'on ait envoyé."""
+    return {k: v if v is None or isinstance(v, (str, bool)) else str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
 def check_name(name: str, what: str = "", wildcard: bool = False) -> str:
     what = what or T("Le nom")
-    name = (name or "").strip().rstrip(".").lower()
+    name = str(name or "").strip().rstrip(".").lower()
     if not name:
         raise ConfError(T("{0} est obligatoire.", what))
     if wildcard:
@@ -429,9 +434,9 @@ def check_name(name: str, what: str = "", wildcard: bool = False) -> str:
 def check_ip(value: str, version: int | None = None, what: str = "") -> str:
     what = what or T("L'adresse")
     try:
-        ip = ipaddress.ip_address((value or "").strip())
+        ip = ipaddress.ip_address(str(value or "").strip())
     except ValueError:
-        raise ConfError(T("{0} « {1} » n'est pas une adresse IP valide.", what, (value or '').strip()))
+        raise ConfError(T("{0} « {1} » n'est pas une adresse IP valide.", what, str(value or "").strip()))
     # Python accepte n'importe quoi après « % » (fe80::1%eth0), même une fin de ligne.
     if not re.fullmatch(r"[0-9a-f:.]+(%[\w.-]{1,15})?", str(ip)):
         raise ConfError(T("{0} n'est pas une adresse IP valide.", what))
@@ -442,12 +447,12 @@ def check_ip(value: str, version: int | None = None, what: str = "") -> str:
 
 def check_mac(value: str) -> str:
     """Accepte aa:bb:.., aa-bb-.., aabb.ccdd.eeff et aabbccddeeff."""
-    v = (value or "").strip().lower()
+    v = str(value or "").strip().lower()
     if re.fullmatch(r"(\d{1,2}-)?([0-9a-f]{1,2}|\*)(:([0-9a-f]{1,2}|\*)){5}", v):
         return v
     digits = re.sub(r"[:.\-\s]", "", v)
     if not re.fullmatch(r"[0-9a-f]{12}", digits):
-        raise ConfError(T("« {0} » n'est pas une adresse MAC valide (exemple : 3c:22:fb:10:9a:07).", value.strip()))
+        raise ConfError(T("« {0} » n'est pas une adresse MAC valide (exemple : 3c:22:fb:10:9a:07).", str(value or "").strip()))
     return ":".join(digits[i:i + 2] for i in range(0, 12, 2))
 
 
@@ -462,7 +467,7 @@ def check_int(value, low: int, high: int, what: str) -> int:
 
 
 def check_duration(value: str) -> str:
-    v = (value or "").strip().lower()
+    v = str(value or "").strip().lower()
     if v and not re.fullmatch(r"\d+[smhdw]?|infinite", v):
         raise ConfError(T("La durée du bail s'écrit 45m, 12h, 7d ou infinite."))
     return v
@@ -479,6 +484,8 @@ def check_tag(value: str) -> str:
 # Baux fixes (dhcp-host)
 # --------------------------------------------------------------------------
 
+_BYTE = r"(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+IPV4 = re.compile(rf"{_BYTE}(\.{_BYTE}){{3}}")       # une vraie adresse : pour dnsmasq, 300.1.1.1 est un nom de machine
 _MAC_RE = re.compile(r"([0-9A-Fa-f]{1,2}-)?([0-9A-Fa-f]{1,2}|\*)(:([0-9A-Fa-f]{1,2}|\*)){2,}")
 
 
@@ -498,7 +505,7 @@ def parse_host(line: Line) -> dict:
             r["ignore"] = True
         elif t.startswith("["):
             r["ip6"] = t.strip("[]")
-        elif re.fullmatch(r"\d+(\.\d+){3}", t):
+        elif IPV4.fullmatch(t):
             r["ip"] = t
         elif _MAC_RE.fullmatch(t):
             r["macs"].append(t.lower())
@@ -532,10 +539,10 @@ def save_reservation(conf: Config, managed: str, data: dict, ident: str | None) 
     """Ajoute (ident=None) ou modifie un bail fixe. Renvoie les éditions et leur résumé."""
     line = conf.resolve_id(ident)[0] if ident else None
     r = parse_host(line) if line else parse_host(Line("", 0, "", "conf"))
-    macs = data.get("macs", [])
-    if isinstance(macs, str):
-        macs = re.split(r"[,\s]+", macs.strip())
-    r["macs"] = list(dict.fromkeys(check_mac(m) for m in macs if m.strip()))
+    macs, data = data.get("macs"), fields(data)
+    if not isinstance(macs, list):
+        macs = re.split(r"[,\s]+", str(macs or ""))
+    r["macs"] = list(dict.fromkeys(check_mac(m) for m in map(str, macs) if m.strip()))
     if not r["macs"] and not r["clientid"]:
         raise ConfError(T("L'adresse MAC est obligatoire."))
     r["ip"] = check_ip(data["ip"], 4) if (data.get("ip") or "").strip() else ""
@@ -599,7 +606,7 @@ def parse_range(value: str) -> dict:
             ipaddress.IPv4Address(toks[0])
             r["end"] = toks.pop(0)
         for k in ("mask", "broadcast"):
-            if toks and re.fullmatch(r"\d+(\.\d+){3}", toks[0]):
+            if toks and IPV4.fullmatch(toks[0]):
                 r[k] = toks.pop(0)
         if toks and re.fullmatch(r"\d+[smhdw]?|infinite", toks[0]):
             r["lease"] = toks.pop(0)
@@ -640,8 +647,10 @@ def networks(conf: Config) -> list[dict]:
         r = parse_range(ln.value)
         if "raw" in r:
             continue
-        # Sans masque, dnsmasq prend celui de l'interface ; /24 est le cas courant.
-        net = ipaddress.IPv4Network(f"{r['start']}/{r['mask'] or '255.255.255.0'}", strict=False)
+        try:                                       # sans masque, dnsmasq prend celui de l'interface ; /24 est le cas courant
+            net = ipaddress.IPv4Network(f"{r['start']}/{r['mask'] or '255.255.255.0'}", strict=False)
+        except ValueError:                         # masque impossible, écrit à la main
+            continue
         n = out.setdefault(net, {"net": net, "pools": []})
         if r["end"] not in _MODES and r["end"]:
             n["pools"].append([r["start"], r["end"]])
@@ -665,7 +674,7 @@ def _row(line: Line, sub: int, typ: str, name: str, value: str, /, **fields) -> 
 def _split_host_record(value: str) -> tuple[list[str], list[str], list[str], str]:
     names, v4, v6, ttl = [], [], [], ""
     for t in tokens(value):
-        if re.fullmatch(r"\d+(\.\d+){3}", t):
+        if IPV4.fullmatch(t):
             v4.append(t)
         elif ":" in t:
             v6.append(t)
@@ -791,7 +800,7 @@ def annotate(conf: Config, rows: list[dict], dhcp_names: set[str], reverses: set
 
 def build_record(typ: str, f: dict) -> tuple[str, str, str]:
     """Renvoie (directive, valeur, nom affiché) pour un enregistrement saisi."""
-    f = {k: (v or "").strip() if isinstance(v, (str, type(None))) else v for k, v in f.items()}
+    f = {k: str(v or "").strip() for k, v in f.items()}
     ttl = str(check_int(f["ttl"], 0, 2**31 - 1, T("Le TTL"))) if f.get("ttl") else ""
     name = check_name(f.get("name"), wildcard=typ == "ZONE")
     if typ == "A":
@@ -870,7 +879,7 @@ def _clash(rows: list[dict], typ: str, name: str, value_line: str, skip: str | N
 
 
 def save_record(conf: Config, managed: str, typ: str, f: dict, ident: str | None, direct: str = "") -> tuple[Edits, str]:
-    rows = records(conf)
+    rows, f = records(conf), fields(f)
     edits = Edits(conf, managed)
     # Un nom court qu'on vient d'écrire est complété par le domaine local. Déjà dans le fichier, il reste tel quel.
     before = next((r["fields"] for r in rows if r["id"] == ident), {}) if ident else {}
@@ -933,6 +942,7 @@ def save_service(conf: Config, managed: str, f: dict, reverse: str, direct: str)
     """
     if not conf.domain:
         raise ConfError(T("Renseignez d'abord le domaine local dans Réglages."))
+    f = fields(f)
     name = check_name(f.get("name"))
     base = name[: -len(conf.domain) - 1] if name.endswith("." + conf.domain) else name
     full, target = f"{base}.{conf.domain}", conf.fqdn(reverse)
@@ -940,7 +950,7 @@ def save_service(conf: Config, managed: str, f: dict, reverse: str, direct: str)
     cname = next((r for r in rows if r["type"] == "CNAME" and r["name"] == full and r["value"].lower() == target), None)
     before = direct_name(conf, full, cname["note"] if cname else "", direct)
     wanted = f.get("direct")
-    twin = before if wanted is None else conf.complete(check_name(wanted, T("Le nom de l'accès direct")), direct) if wanted.strip() else ""
+    twin = before if wanted is None else conf.complete(check_name(wanted, T("Le nom de l'accès direct")), direct) if str(wanted or "").strip() else ""
     if twin == full:
         raise ConfError(T("L'accès direct doit porter un autre nom que le service : celui-ci mène au reverse proxy."))
     if not cname:
@@ -1213,8 +1223,9 @@ def _uncomment(conf: Config, key: str) -> Line | None:
 def save_settings(conf: Config, managed: str, data: dict) -> tuple[Edits, str]:
     edits = Edits(conf, managed)
     changed: list[str] = []
+    flags, scalars, lists = (data[k] if isinstance(data.get(k), dict) else {} for k in ("flags", "scalars", "lists"))
     for key in FLAGS:
-        want, have = data.get("flags", {}).get(key), conf.get(key)
+        want, have = flags.get(key), conf.get(key)
         if want is None or bool(want) == bool(have):
             continue
         changed.append(key)
@@ -1226,9 +1237,9 @@ def save_settings(conf: Config, managed: str, data: dict) -> tuple[Edits, str]:
                 edits.set(ln, "#" + ln.raw.lstrip())
 
     for key in SCALARS:
-        if key not in data.get("scalars", {}):
+        if key not in scalars:
             continue
-        want, have = str(data["scalars"][key] or "").strip(), conf.get(key)
+        want, have = str(scalars[key] or "").strip(), conf.get(key)
         if want == (have[0].value if have else ""):
             continue
         changed.append(key)
@@ -1256,15 +1267,15 @@ def save_settings(conf: Config, managed: str, data: dict) -> tuple[Edits, str]:
                 "dhcp-range": lambda i: ("dhcp-range", build_range(i)),
                 "dhcp-option": lambda i: ("dhcp-option", build_option(i))}
     for key, build in builders.items():
-        items = data.get("lists", {}).get(key)
-        if items is None:
+        items = lists.get(key)
+        if not isinstance(items, list):
             continue
         keys = ("server", "local") if key == "server" else (key,)
         have = {ln.id(): ln for ln in conf.lines if ln.role == "conf" and ln.key in keys}
         # D'abord les lignes modifiées et retirées, ensuite les ajouts : ceux-ci
         # s'accrochent à une ligne voisine qui ne doit plus être réécrite après.
         fresh, kept, touched = [], set(), False
-        for item in items:
+        for item in map(fields, items):
             new_key, value = build(item)
             ident = item.get("id")
             if not ident:

@@ -14,7 +14,7 @@ function h(tag, props, ...kids) {
   for (const [k, v] of Object.entries(props || {})) {
     if (v === undefined || v === null || v === false) continue;
     if (k === "icon") { el.append(icon(v)); continue; }
-    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    if (k.startsWith("on")) { if (v) el.addEventListener(k.slice(2), v); }      // « ip && (() => …) » donne un texte vide quand il n'y a pas d'adresse
     else if (k === "class") el.className = v;
     else if (k === "value" || k === "checked" || k === "disabled" || k === "selected") el[k] = v;
     else el.setAttribute(k, v === true ? "" : v);
@@ -23,7 +23,8 @@ function h(tag, props, ...kids) {
   return el;
 }
 
-async function api(path, data) {
+async function api(path, data, again) {
+  const open = !!state;
   let res;
   try {
     res = await fetch("/api/" + path, data === undefined ? { headers: { "X-Language": LANG } } : {
@@ -36,10 +37,15 @@ async function api(path, data) {
   }
   const out = await res.json().catch(() => ({ error: _("Réponse inattendue du serveur ({0}).", res.status) }));
   if (res.status === 401 && out.login) {
-    state = null;
-    configured = out.configured;
-    homeOn = out.home !== false;
-    enter();
+    // Un nouveau mot de passe renouvelle la session : ce qui est parti juste avant arrive avec l'ancienne. Un second essai, avec la nouvelle.
+    if (open && !again) await new Promise((done) => setTimeout(done, 700));
+    if (open && !again && state) return api(path, data, true);
+    if (!open || state) {                    // sinon, une autre demande a déjà ramené à la connexion
+      state = null;
+      configured = out.configured;
+      homeOn = out.home !== false;
+      enter();
+    }
     throw Object.assign(new Error(_("Session expirée.")), { silent: true });
   }
   if (out.confirm) { await proveMyself(out.confirm); return api(path, data); }
@@ -159,6 +165,7 @@ function openMenu(x, y, title, groups, closed = () => {}) {
   closeMenu();
   const before = document.activeElement;
   const items = groups.map((g) => g.filter(Boolean)).filter((g) => g.length);
+  if (!items.length) return;                 // rien à proposer, à un compte en lecture seule par exemple
   const el = h("div", { class: "menu", role: "menu", "aria-label": title.join(", ") },
     h("p", {}, h("strong", { class: "num" }, title[0]), title[1] && h("span", {}, title[1])),
     items.map((g) => [h("hr"), g.map((i) => i.node ? i.node : i.href ? h("a", { role: "menuitem", href: i.href, class: i.mark ? "pastille" : "", title: i.mark || null, "aria-current": i.current && "page", onclick: () => closeMenu(), icon: i.icon }, i.label) : h("button", { role: "menuitem", class: i.danger ? "danger" : "", icon: i.icon, onclick: () => { closeMenu(); i.run(); } }, i.label))]));
@@ -255,13 +262,15 @@ const subPage = () => decodeURIComponent(location.hash.split("/")[1] || "");
 /** Sans compte : l'accueil s'affiche, toute autre page demande de se connecter. */
 function enter() {
   if (pageId() !== "accueil") showLogin();
-  else if (current && current.id === "accueil" && current.turn) current.turn();
+  else if (current && current.id === "accueil" && current.turn && !$("#moi")) current.turn();      // déjà sans compte : une autre feuille de l'accueil
   else showGuest();
 }
 
 function leave() {
   closeMenu();
   state = null;
+  seen = NOTHING;
+  faultsSeen = null;
   quit(current);
   current = null;
   dirty = false;
@@ -343,7 +352,7 @@ function frame() {
       h("a", { id: "marque" }, brand()),
       h("nav", { "aria-label": _("Pages") }, h("a", { href: "#reseau", icon: ICON.reseau }, PAGES.reseau[0])),
       h("div", { class: "etat" }, adminButton(), userButton()))),
-    h("div", { id: "alertes" }), h("main", { id: "page" }), h("footer", { class: "pied" }, h("div", {}, h("span", { id: "version" }), outside("", "GitHub"), h("button", { type: "button", onclick: about }, _("À propos")))),
+    h("div", { id: "pannes" }), h("div", { id: "alertes" }), h("main", { id: "page" }), h("footer", { class: "pied" }, h("div", {}, h("span", { id: "version" }), outside("", "GitHub"), h("button", { type: "button", onclick: about }, _("À propos")))),
     h("div", { id: "attentes" }));
 }
 
@@ -382,7 +391,7 @@ function about() {
 function adminButton() {
   const b = dropButton({ class: "btn deroule", id: "admin" }, () => [_("Administration")], () => [Object.entries(PAGES).filter(([id, [, , admin]]) => !FRONT.includes(id) && (!admin || canEdit()))
     .map(([id, [label]]) => ({ label, icon: ICON[id], href: "#" + id, current: !!current && current.id === id, mark: id === "service" && news() })),
-    canEdit() ? [{ label: _("Adresses surveillées"), icon: "scan-search", run: () => scopeForm().catch(showError) }, { label: _("Listes de ports"), icon: "ethernet-port", run: () => presetsDialog().catch(showError) }] : [],
+    canEdit() ? [{ label: _("Adresses du plan"), icon: "scan-search", run: () => scopeForm().catch(showError) }, { label: _("Listes de ports"), icon: "ethernet-port", run: () => presetsDialog().catch(showError) }] : [],
     !canEdit() ? [] : homeOn ? [{ label: current && current.arranging && current.arranging() ? _("Terminer la personnalisation") : _("Personnaliser l'accueil"), icon: "layout-dashboard", run: arrangeHome },
       { label: _("Désactiver l'accueil"), icon: "house", run: () => switchHome(false).catch(showError) }]
       : [{ label: _("Activer l'accueil"), icon: "house", run: askHome }],
@@ -542,7 +551,9 @@ function themeButton() {
 }
 
 async function refreshState() {
-  state = await api("state");
+  const now = await api("state");
+  if (!state) return;                        // déconnecté pendant la demande
+  state = now;
   // HomeNetwork a été mis à jour depuis un autre appareil : cette page a encore l'ancienne interface. Elle attend la fin d'une saisie.
   loaded = loaded || state.version;
   if (loaded !== state.version && !dirty && !$("dialog[open]") && !(current && current.arranging && current.arranging())) return location.reload();
@@ -551,9 +562,10 @@ async function refreshState() {
   const mark = $("#marque");
   mark.href = homeOn ? "#accueil" : "#reseau";
   mark.title = homeOn ? _("Accueil") : "";
-  mark.setAttribute("aria-label", homeOn ? "HomeNetwork, accueil" : "HomeNetwork");
+  mark.setAttribute("aria-label", homeOn ? _("HomeNetwork, accueil") : "HomeNetwork");
   if (!homeOn && current && current.id === "accueil") route();
-  document.title = (state.faults.length ? `(${state.faults.length}) ` : "") + _("HomeNetwork, {0}", state.host);
+  faultAlert();
+  document.title = document.title.replace(/^(\(\d+\) )?.*/, "$1") + _("HomeNetwork, {0}", state.host);
   document.body.classList.toggle("lecture", !canEdit());
 
   // Pastille sur « Service » quand une nouvelle version de HomeNetwork ou de dnsmasq attend.
@@ -564,7 +576,7 @@ async function refreshState() {
   $(".pied a").href = `https://github.com/${state.repo}`;
   $("#moi").replaceChildren(h("span", { class: "avatar", "aria-hidden": "true" }, [...whoAmI()][0].toUpperCase()), h("span", { class: "qui" }, whoAmI()));
 
-  const alerts = faultAlert(state.faults), a = state.address;
+  const alerts = [], a = state.address;
   if (a && a.waiting) alerts.push(h("div", { class: "alerte bleue", role: "status" }, h("div", {},
     h("p", {}, h("strong", {}, _("Cette machine attend l'adresse {0}", a.waiting)), _(", celle de l'ancien serveur. dnsmasq démarrera tout seul dès qu'elle l'aura.")))));
   else if (!s.active) alerts.push(h("div", { class: "alerte", role: "alert" }, h("div", {},
@@ -585,7 +597,7 @@ async function refreshState() {
     const who = fresh.slice(0, 3).map((d) => `${d.name || d.mac} (${d.ip})`).join(", ") + (fresh.length > 3 ? _(" et {0} de plus", fresh.length - 3) : "");
     const ok = h("button", { class: "lien ecrit", onclick: () => known(ok, fresh.map((d) => d.mac)) }, fresh.length > 1 ? _("Je les connais") : _("Je le connais"));
     alerts.push(h("div", { class: "alerte bleue", role: "status" }, h("div", {},
-      h("p", {}, h("strong", {}, several(fresh.length, _("{0} nouvel appareil sur le réseau"), _("{0} nouveaux appareils sur le réseau"))), ` : ${who}`),
+      h("p", {}, h("strong", {}, several(fresh.length, _("{0} nouvel appareil sur le réseau"), _("{0} nouveaux appareils sur le réseau"))), _(" : {0}.", who)),
       h("a", { class: "lien", href: "#reseau", onclick: () => { wanted = "nouveaux"; if (current && current.show) current.show(); } }, _("Voir")), ok)));
   }
   if (state.setup === "open" && !(current && current.id === "assistant")) alerts.push(h("div", { class: "alerte bleue", role: "status" }, h("div", {},
@@ -603,33 +615,130 @@ async function refreshState() {
     h("button", { class: "btn fort ecrit", onclick: (e) => applyPending(e.target) }, _("Appliquer et redémarrer"))))] : [], p);
 }
 
-// ---------------------------------------------------------------- pannes de ce qui est surveillé
+// ---------------------------------------------------------------- ce qui change tout seul : machines, ports, pannes
 
-const faultId = (f) => f.ip + ":" + f.port;
-const faultText = (f) => (f.port ? _("{0} de {1}", portName({ name: f.service, port: f.port }), f.name) : f.name);
-let faultsSeen = null;       // pannes de la lecture précédente : id → texte
+/** Dernière réponse de /api/presence. Le bandeau, le plan, le tableau, la fiche, le menu et la page Notifications se dessinent tous d'après elle :
+ *  ils changent ensemble, au moment où part l'alerte, et ne peuvent pas se contredire. */
+const NOTHING = { now: 0, last: 0, interval: 60, hosts: {}, ports: {}, faults: {}, alerts: null, ranges: [] };
+let seen = NOTHING;
+
+/** Relit cet état : toutes les trois secondes, et dès que la page redevient visible. Hors du plan, pour les seules adresses que la page montre. */
+async function pulse() {
+  if (!state) return;
+  if (current && current.id === "reseau") { show(await api("presence")); return; }
+  const ips = new Set([...document.querySelectorAll("[data-host]")].map((el) => el.dataset.host));
+  for (const f of seen.alerts || []) if (f.ip) ips.add(f.ip);
+  show(await api("presence?only=" + [...ips].join(",")), ips);
+}
+
+/** Met à jour tout ce qui est à l'écran. `asked` : les adresses demandées, si ce n'est pas tout. */
+function show(now, asked) {
+  // Deux lectures peuvent se croiser : la plus ancienne n'efface pas la plus récente. Un écart de plus d'une minute, c'est l'horloge du serveur qui a reculé.
+  if (!state || now.now < seen.now && seen.now - now.now < 60) return;
+  const others = (old) => Object.fromEntries(Object.entries(old).filter(([ip]) => !asked.has(ip)));
+  seen = asked ? { ...now, hosts: { ...others(seen.hosts), ...now.hosts }, ports: { ...others(seen.ports), ...now.ports } } : now;
+  faultAlert();
+  refreshLive();
+}
+
+/** Redessine, d'après la dernière lecture, les voyants et les textes vivants de la page, puis ce qu'elle a en propre. */
+function refreshLive() {
+  document.querySelectorAll("[data-host]").forEach(dress);
+  if (current && current.live) current.live();
+}
+
+/** Une machine, en mots : en ligne, ou hors ligne. */
+function hostText(ip) {
+  const p = seen.hosts[ip];
+  if (p) return p.state !== "up" ? _("hors ligne depuis {0}", duration(seen.now - p.since)) : p.ms === null ? _("en ligne, ignore le ping") : _("en ligne, répond en {0} ms", p.ms);
+  return !watched(seen.ranges, ip) ? _("hors du plan, donc pas vérifiée") : seen.last ? _("jamais vue en ligne") : _("pas encore vérifiée");
+}
+
+const portName = (p) => (p.name ? `${p.name} (${p.port})` : _("port {0}", p.port));
+const portWord = (p) => ({ open: _("ouvert"), closed: _("fermé"), silent: _("sans réponse") })[p.state] || _("pas encore testé");
+/** « ouvert, 1.2 ms », « fermé depuis 4 min ». */
+const portText = (p) => (p.down ? _("{0} depuis {1}", portWord(p), duration(seen.now - p.down)) : portWord(p) + (p.state && p.ms !== null ? _(", {0} ms", p.ms) : ""));
+/** La même chose, avec ce qu'il faut en comprendre. */
+function portWhy(ip, p) {
+  if (!p.down) return p.state ? _("{0} depuis {1}", portWord(p), duration(seen.now - p.since)) : portWord(p);
+  const here = (seen.hosts[ip] || {}).state === "up";
+  return portText(p) + ". " + (p.state === "closed" ? _("La machine est en ligne, mais refuse la connexion : le service est sans doute arrêté.")
+    : here ? _("La machine est en ligne, mais ce port ne répond pas : service bloqué, ou pare-feu.") : _("La machine ne répond pas non plus."));
+}
+const portsText = (list) => list.map((p) => `${portName(p)} ${portWord(p)}`).join(", ");
+/** Ce qui ne va pas à cette adresse, parmi ce qui est surveillé. Vide si tout va bien. */
+const faultWords = (ip) => (seen.faults[ip] === "machine" ? hostText(ip) : seen.faults[ip] ? portsText((seen.ports[ip] || []).filter((p) => p.down)) : "");
+
+/** Un élément vivant : `data-host` dit de quelle machine il parle, `data-door` de quel port, `data-say` que c'est un texte, et lequel. Sans lui, c'est un voyant. */
+function alive(tag, cls, ip, port, say) {
+  const el = h(tag, { class: cls, "data-host": ip, "data-door": port || null, "data-say": say || null });
+  dress(el);
+  return el;
+}
+const hostPoint = (ip, more = "") => alive("i", "point " + more, ip);
+const portPoint = (ip, port, more = "") => alive("i", "point " + more, ip, port);
+const SAY = { host: (ip) => hostText(ip), fault: (ip) => faultWords(ip), port: (ip, p) => portText(p), why: (ip, p) => portWhy(ip, p) };
+
+function dress(el) {
+  const { host: ip, door: port, say, busy: waiting } = el.dataset, p = port && ((seen.ports[ip] || []).find((x) => x.port === +port) || { port: +port, name: "", state: "", ms: null, down: 0 });
+  if (waiting) return;                       // un test est en cours : son résultat suit
+  if (say) {
+    const text = SAY[say](ip, p);
+    if (el.textContent !== text) el.textContent = text;
+    if (say === "fault" && el.parentNode) el.parentNode.hidden = !text;
+    return;
+  }
+  const look = port ? { open: "up", closed: "ferme", silent: "ferme" }[p.state] : (seen.hosts[ip] || {}).state;
+  el.classList.remove("up", "lost", "down", "ferme", "essai");
+  if (look) el.classList.add(look);
+  if (el.closest(".case, .bulle")) { el.removeAttribute("title"); return; }       // sur le plan, l'infobulle dit tout
+  el.title = port ? portWhy(ip, p) : [hostText(ip), portsText(seen.ports[ip] || [])].filter(Boolean).join(", ");
+  el.setAttribute("role", "img");
+  el.setAttribute("aria-label", el.title);
+}
+
+/** Ce qui est touché, et en un mot ce qui se passe. */
+const faultWhat = (f) => (f.kind === "port" ? [_("{0} de {1}", portName({ name: f.service, port: f.port }), f.name), portWord(f)] : f.kind === "machine" ? [f.name, _("hors ligne")]
+  : f.kind === "amont" ? [_("DNS d'Internet"), _("sans réponse")] : f.kind === "dnsmasq" ? ["dnsmasq", _("sans réponse")] : [f.name, _("en panne")]);
+/** Ce qui n'est pas une panne, mais un avertissement. */
+const MEASURES = { disque: _("Disque presque plein"), memoire: _("Mémoire presque pleine"), plage: _("Plage DHCP presque pleine"), dhcp: _("Un autre serveur DHCP répond") };
+let faultsSeen = null;       // pannes de la lecture précédente : id → panne
 /** Pannes masquées sur ce navigateur. Une panne finie en sort : si elle revient, elle est de nouveau montrée. */
 const hiddenFaults = () => { try { return JSON.parse(kept("pannes-masquees")) || []; } catch { return []; } };
+const hideFaults = (list) => { keep("pannes-masquees", JSON.stringify([...new Set([...hiddenFaults(), ...list.map((f) => f.id)])])); faultAlert(); refreshLive(); };
 
-/** Le bandeau rouge, sur toutes les pages. Un message le double quand on a fait défiler la page, et annonce la fin d'une panne. */
-function faultAlert(faults) {
-  const now = new Map(faults.map((f) => [faultId(f), faultText(f)]));
+/** Le bandeau rouge, sur toutes les pages : les pannes confirmées, celles dont part aussi l'alerte. Un message le double quand on a fait défiler la page, et annonce la fin d'une panne. */
+function faultAlert() {
+  const box = $("#pannes");
+  if (!box || !seen.alerts) return;          // HomeNetwork vient de démarrer : il ne sait pas encore
+  // dnsmasq arrêté a déjà son bandeau, avec un bouton pour le démarrer. Sur l'accueil, la tuile d'un service dit déjà qu'il est en panne.
+  const faults = seen.alerts.filter((f) => !(f.kind === "dnsmasq" && !state.service.active) && !(f.kind === "service" && pageId() === "accueil"));
+  const now = new Map(seen.alerts.map((f) => [f.id, f])), old = hiddenFaults(), quiet = old.filter((id) => now.has(id));
+  const shown = faults.filter((f) => !quiet.includes(f.id)), red = shown.filter((f) => !MEASURES[f.kind]), yellow = shown.filter((f) => MEASURES[f.kind]);
+  if (quiet.length !== old.length) keep("pannes-masquees", JSON.stringify(quiet));
   if (faultsSeen) {
-    for (const [id, text] of now) if (!faultsSeen.has(id) && scrollY > 120) toast(_("{0} : ne répond plus", text), "panne");
-    for (const [id, text] of faultsSeen) if (!now.has(id)) toast(_("{0} : fin de l'alerte", text), "bon");
+    for (const f of red) if (!faultsSeen.has(f.id) && scrollY > 120) toast(_("{0} : {1}", ...faultWhat(f)), "panne");
+    // Une panne qui disparaît n'est pas forcément finie : on a pu cesser de la surveiller, ou la machine entière a pu s'éteindre.
+    for (const f of faultsSeen.values()) {
+      const back = f.kind === "port" ? (seen.ports[f.ip] || []).some((p) => p.port === f.port && p.state === "open") : f.kind === "machine" && (seen.hosts[f.ip] || {}).state === "up";
+      if (!now.has(f.id) && back) toast(f.kind === "port" ? _("{0} répond de nouveau", faultWhat(f)[0]) : _("{0} est de nouveau en ligne", f.name), "bon");
+    }
+    if (current && current.id === "accueil" && current.refresh && [...now.keys()].join() !== [...faultsSeen.keys()].join()) current.refresh().catch(() => {});      // les tuiles suivent
   }
   faultsSeen = now;
-  const old = hiddenFaults(), quiet = old.filter((id) => now.has(id));
-  if (quiet.length !== old.length) keep("pannes-masquees", JSON.stringify(quiet));
-  const shown = faults.filter((f) => !quiet.includes(faultId(f))), ports = shown.filter((f) => f.port).length, hosts = shown.length - ports;
-  if (!shown.length) return [];
-  return [h("div", { class: "alerte panne", role: "alert" }, h("div", {}, icon("triangle-alert"),
-    h("p", {}, h("strong", {}, [hosts && several(hosts, _("{0} machine surveillée ne répond plus"), _("{0} machines surveillées ne répondent plus")),
-      ports && several(ports, _("{0} port surveillé ne répond plus"), _("{0} ports surveillés ne répondent plus"))].filter(Boolean).join(", "))),
-    h("div", { class: "puces" }, shown.slice(0, 6).map((f) => h("button", { class: "lien", title: _("Ouvrir la fiche"), onclick: () => openSheet(f.ip) }, _("{0}, depuis {1}", faultText(f), duration(f.for)))),
-      shown.length > 6 && h("span", {}, _("et {0} de plus", shown.length - 6))),
-    pageId() !== "reseau" && h("a", { class: "lien", href: "#reseau" }, _("Voir sur le plan")),
-    h("button", { class: "lien", title: _("Jusqu'à la fin de cette panne, sur ce navigateur"), onclick: () => { keep("pannes-masquees", JSON.stringify([...now.keys()])); refreshState().then(() => current && current.points && current.points()).catch(showError); } }, _("Masquer"))))];
+  const where = { service: homeOn ? "#accueil/panne" : "#proxy", proxy: "#proxy", amont: "#reglages", dnsmasq: "#service" };
+  const pill = (f) => {
+    const [what, word] = faultWhat(f), text = _("{0}, {1} depuis {2}", what, word, duration(f.for)), more = { class: "lien", title: f.why || null };
+    return f.ip ? h("button", { ...more, onclick: () => openSheet(f.ip) }, text) : h("a", { ...more, href: where[f.kind] || "#reseau" }, text);
+  };
+  const hide = (list) => h("button", { class: "lien", title: _("Jusqu'à la fin de cette panne, sur ce navigateur"), onclick: () => hideFaults(list) }, _("Masquer"));
+  renew(box, [red.length && h("div", { class: "alerte panne", role: "alert" }, h("div", {}, icon("triangle-alert"),
+    h("p", {}, h("strong", {}, several(red.length, _("{0} panne en cours"), _("{0} pannes en cours")))),
+    h("div", { class: "puces" }, red.slice(0, 6).map(pill), red.length > 6 && h("span", {}, _("et {0} de plus", red.length - 6))),
+    pageId() !== "reseau" && red.some((f) => f.ip) && h("a", { class: "lien", href: "#reseau" }, _("Voir sur le plan")), hide(red))),
+  ...yellow.map((f) => h("div", { class: "alerte jaune", role: "status" }, h("div", {}, h("p", {}, h("strong", {}, MEASURES[f.kind]), f.why && _(" : {0}.", f.why)),
+    canEdit() && h("a", { class: "lien", href: "#notifications" }, _("Notifications")), hide([f]))))].filter(Boolean), shown.map((f) => f.id));
+  document.title = (red.length ? `(${red.length}) ` : "") + _("HomeNetwork, {0}", state.host);
 }
 
 /** Remplace le contenu d'un bandeau, seulement s'il a changé : l'état se relit toutes les dix secondes, et un bouton ne doit pas disparaître sous la souris. */
@@ -667,7 +776,7 @@ function keepAddress(a) {
 
 /** Après une action : met à jour le bandeau, la page et la fiche ouverte. */
 async function reload() {
-  await refreshState();
+  await Promise.all([refreshState(), pulse()]);
   if (current && current.refresh) await current.refresh();
   if (sheet) await sheet();
 }
@@ -735,6 +844,7 @@ async function route() {
   $("#page").replaceChildren(root);
   current = { id };
   const mine = current;
+  faultAlert();                              // ce que le bandeau montre dépend un peu de la page
   try { await PAGES[id][1](root, mine); } catch (e) { if (current === mine && !e.silent) root.replaceChildren(h("p", { class: "erreur" }, e.message)); }
   window.scrollTo(0, 0);
 }
@@ -750,10 +860,14 @@ function quit(page) {
   page.undo = [];
 }
 
-/** Rafraîchit la page à intervalle régulier, sauf pendant une saisie dans un dialogue. */
+/** Rafraîchit la page à intervalle régulier, et dès qu'elle redevient visible, sauf pendant une saisie dans un dialogue. */
+const wakers = new Set();
 function every(page, seconds, work) {
-  const t = setInterval(() => { if (!document.hidden && !$("dialog[open]")) work().catch(() => {}); }, seconds * 1000);
-  onLeave(page, () => clearInterval(t));
+  let at = Date.now();
+  const run = () => { if (!document.hidden && !$("dialog[open]")) { at = Date.now(); work().catch(() => {}); } };
+  const t = setInterval(run, seconds * 1000), waker = () => { if (Date.now() - at >= seconds * 1000) run(); };
+  wakers.add(waker);
+  onLeave(page, () => { clearInterval(t); wakers.delete(waker); });
 }
 
 // ---------------------------------------------------------------- configuration guidée
@@ -761,7 +875,7 @@ function every(page, seconds, work) {
 const UPSTREAM = [["cloudflare", "Cloudflare", _("Rapide, s'engage à ne pas garder d'historique nominatif."), ["1.1.1.1", "1.0.0.1"]], ["quad9", "Quad9", _("Bloque en plus les sites malveillants connus."), ["9.9.9.9", "149.112.112.112"]],
   ["box", _("Votre box"), _("Les serveurs de votre fournisseur d'accès.")], ["autre", _("Un autre"), ""]];
 /** Étapes, dans l'ordre : identifiant, titre, et si elle n'existe qu'en mode avancé. */
-const STEPS = [["ecoute", _("Écoute"), true], ["noms", _("Noms et Internet")], ["dhcp", _("Adresses (DHCP)")], ["surveillance", _("Surveillance"), true], ["proxy", _("Reverse proxy")], ["accueil", _("Page d'accueil")],
+const STEPS = [["ecoute", _("Écoute"), true], ["noms", _("Noms et Internet")], ["dhcp", _("Adresses (DHCP)")], ["surveillance", _("Plan du réseau"), true], ["proxy", _("Reverse proxy")], ["accueil", _("Page d'accueil")],
   ["alertes", _("Notifications"), true], ["compte", _("Votre compte")], ["fin", _("Mise en service")]];
 
 /** L'assistant. Chaque étape enregistre ce qu'elle montre, puis passe à la suivante ; tout se saute, une étape ou l'ensemble. L'étape ouverte est dans l'adresse : #assistant/dhcp. */
@@ -830,7 +944,7 @@ async function pageGuide(root, page) {
     surveillance() {
       const blank = state.setup && !("surveillance" in f.progress.steps), fine = h("button", { class: "lien", type: "button", onclick: () => scopeForm().catch(showError) }, _("Choisir les adresses en détail"));
       const scope = pick("scope", [f.whole && ["reseau", _("Tout le réseau"), _("{0} : aussi les appareils à adresse fixe, comme la box ou un NAS.", f.network)], ["plage", _("Seulement la plage du DHCP"), _("Celle de l'étape d'avant.")], ["garder", _("Ne rien changer"), _("Ce qui est réglé aujourd'hui.")]].filter(Boolean), blank && f.whole ? "reseau" : "garder");
-      return { title: _("Quelles adresses surveiller ?"), lead: _("HomeNetwork vérifie chaque minute qui répond, et signale les appareils inconnus."), body: [scope.node, h("p", {}, fine)],
+      return { title: _("Quelles adresses afficher sur le plan ?"), lead: _("HomeNetwork vérifie chaque minute qui est en ligne, et signale les appareils inconnus."), body: [scope.node, h("p", {}, fine)],
         save: async () => {
           if (scope.value === "garder") return;
           const now = await api("presence/scope"), list = scope.value === "reseau" ? [f.network] : now.pools.map((p) => `${p.first}-${p.last}`);
@@ -1071,8 +1185,8 @@ async function pageHome(root, page) {
   const sheetNow = () => data.pages.find((p) => p.id === subPage()) || data.pages[0];
   const link = (p) => "#accueil/" + encodeURIComponent(p.id);
   await page.refresh();
-  let tick = 0;
-  every(page, 3, async () => { if (!editing && (data.working || data.reading || ++tick % 5 === 0)) await page.refresh(); });
+  every(page, 3, async () => { if (!editing && (data.working || data.reading)) await page.refresh(); });
+  every(page, 15, async () => { if (!editing) await page.refresh(); });
   // Seule la largeur compte : sur un téléphone, la barre d'adresse change la hauteur à chaque défilement.
   let wide = innerWidth;
   const resized = () => { if (innerWidth === wide || drag) return; wide = innerWidth; if (data.grid.rows || Object.keys(sheetNow().sizes).length || Object.keys(sheetNow().groups).length) draw(); };
@@ -1238,7 +1352,7 @@ async function pageHome(root, page) {
     if (data.reading) return _("Lecture de Nginx Proxy Manager…");
     if (p.rule === "down") return data.tiles.length ? _("Tous les services répondent.") : _("Aucun service à surveiller pour l'instant.");
     if (!state) return _("Aucun service à afficher pour l'instant.");
-    if (p.rule === "text") return _("Aucun service ne contient {0}.", p.words.map((w) => `« ${w} »`).join(" ou "));
+    if (p.rule === "text") return _("Aucun service ne contient {0}.", p.words.map((w) => _("« {0} »", w)).join(_(" ou ")));
     if (p.rule === "pick") return _("Aucun service choisi. Menu « Administration », « Personnaliser l'accueil », puis « Régler cette page ».");
     return data.problem || (data.linked ? _("Aucune tuile. Menu « Administration », « Personnaliser l'accueil » permet d'en ajouter.") : _("Reliez Nginx Proxy Manager pour voir vos services ici, ou ajoutez des tuiles : menu « Administration », « Personnaliser l'accueil »."));
   }
@@ -1610,14 +1724,6 @@ function choice(options, get, set) {
 
 const watched = (ranges, ip) => { const n = ipNum(ip); return ranges.some(([a, b]) => n >= a && n <= b); };
 
-function presenceText(seen, ip) {
-  const p = seen.hosts[ip];
-  if (!watched(seen.ranges, ip)) return _("hors des adresses surveillées");
-  if (!p) return seen.last ? _("aucune réponse") : _("pas encore vérifiée");
-  if (p.state !== "up") return _("ne répond plus depuis {0}", duration(seen.now - p.since));
-  return p.ms === null ? _("présente, mais ignore le ping") : _("répond au ping ({0} ms)", p.ms);
-}
-
 /** Anneau d'avancement autour d'un bouton rond. Un passage ne sait pas d'avance quand il finira : l'anneau avance au rythme du précédent,
  *  attend un peu avant le tour complet, et ne se ferme, en vert, que lorsque c'est vraiment fini. */
 function ring() {
@@ -1650,7 +1756,7 @@ function ring() {
 }
 
 async function pageNetwork(root, page) {
-  let net, seen = { hosts: {}, ranges: [], ports: {}, faults: {} }, block = null, filter = "tous";
+  let net, block = null, filter = "tous";
   const sort = { key: "ip", dir: 1 };
   const KIND_TEXT = { fixe: _("fixe"), dynamique: _("dynamique"), "hors DHCP": _("hors DHCP"), parti: _("parti"), ignore: _("ignoré") };
   const KINDS = { tous: () => true, baux: (d) => d.lease, fixes: (d) => d.reservation, hors: (d) => d.kind === "hors DHCP", nouveaux: (d) => d.new.length };
@@ -1663,46 +1769,36 @@ async function pageNetwork(root, page) {
       ...extra.map(([id, label]) => [id, `${label} ${c(KINDS[id])}`])];
   }, () => filter, (v) => { filter = v; drawTable(); });
 
-  page.refresh = async () => { [net, seen] = await Promise.all([api("network"), api("presence")]); draw(); };
+  page.refresh = async () => { const [fresh, now] = await Promise.all([api("network"), api("presence")]); net = fresh; show(now); draw(); };
   page.show = () => {
     if (!wanted) return;
     filter = wanted; wanted = null; search.value = "";
     kinds.draw(); drawTable();
     table.scrollIntoView({ block: "center" });
   };
-  [net, seen] = await Promise.all([api("network"), api("presence")]);
+  const [first, now] = await Promise.all([api("network"), api("presence")]);
+  net = first;
+  show(now);
   const status = presenceBar(), tip = hint();
   root.append(h("h1", { class: "hors-vue" }, _("Réseau")), map, status, h("div", { class: "outils" }, search, kinds,
     h("button", { class: "btn fort", icon: "plus", onclick: () => reservationForm(net, {}) }, _("Ajouter un bail fixe"))), table);
   kinds.draw();
+  page.live = live;
   draw();
   if (wanted) requestAnimationFrame(page.show);
   every(page, 15, page.refresh);
-  // Les points se mettent à jour plus souvent que le reste, sans redessiner la page.
-  const quick = setInterval(async () => {
-    if (document.hidden) return;
-    try { seen = await api("presence"); drawPoints(); } catch { /* le prochain essai suffira */ }
-  }, 3000);
-  onLeave(page, () => { clearInterval(quick); tip.stop(); });
+  onLeave(page, () => tip.stop());
+  function draw() { drawMap(); kinds.draw(); drawTable(); refreshLive(); }
 
-  page.points = async () => { seen = await api("presence"); drawPoints(); };
-  function draw() { drawMap(); kinds.draw(); drawTable(); drawPoints(); }
-
-  function drawPoints() {
+  /** Ce que cette page a en propre : les cases rouges du plan, la barre de vérification, l'infobulle. */
+  function live() {
     const quiet = hiddenFaults();
-    for (const el of root.querySelectorAll(".point[data-of]")) {
-      const p = seen.hosts[el.dataset.of];
-      el.className = "point " + (p ? p.state : "");
-      const ip = el.dataset.of, open = seen.ports[ip] || [], bad = seen.faults[ip];
-      const cell = el.parentNode.classList.contains("case");          // sur le plan, l'info-bulle dit tout
-      if (!cell) el.title = [presenceText(seen, el.dataset.of), portsText(open)].filter(Boolean).join(", ");
-      if (!cell) continue;
-      const { classList } = el.parentNode;
-      classList.toggle("port-ferme", bad === "port");
-      classList.toggle("muette", bad === "machine");
-      // Une panne masquée reste rouge, mais ne bat plus.
-      classList.toggle("vue", !!bad && (bad === "machine" ? quiet.includes(ip + ":0") : open.filter((x) => x.down).every((x) => quiet.includes(ip + ":" + x.port))));
-      if (bad) el.parentNode.setAttribute("aria-description", portsText(open) || presenceText(seen, ip)); else el.parentNode.removeAttribute("aria-description");
+    for (const cell of map.querySelectorAll(".plan .case[data-ip]")) {
+      const ip = cell.dataset.ip, bad = seen.faults[ip], ids = bad === "machine" ? ["machine:" + ip] : (seen.ports[ip] || []).filter((p) => p.down).map((p) => `port:${ip}:${p.port}`);
+      cell.classList.toggle("port-ferme", bad === "port");
+      cell.classList.toggle("hors-ligne", bad === "machine");
+      cell.classList.toggle("vue", !!bad && ids.every((id) => quiet.includes(id)));          // une panne masquée reste rouge, mais ne bat plus
+      if (bad) cell.setAttribute("aria-description", faultWords(ip)); else cell.removeAttribute("aria-description");
     }
     for (const b of map.querySelectorAll(".blocs [data-from]")) b.classList.toggle("pastille", Object.keys(seen.faults).some((ip) => ipNum(ip) >= +b.dataset.from && ipNum(ip) <= +b.dataset.to));
     status.draw();
@@ -1713,17 +1809,17 @@ async function pageNetwork(root, page) {
   function presenceBar() {
     const LABELS = { 0: _("à la demande"), 10: _("toutes les 10 s"), 30: _("toutes les 30 s"), 60: _("toutes les minutes"),
       120: _("toutes les 2 min"), 300: _("toutes les 5 min"), 600: _("toutes les 10 min"), 1800: _("toutes les 30 min") };
-    const text = h("span", {}), select = h("select", { "aria-label": _("Fréquence de la vérification"), disabled: !canEdit(), onchange: async () => {
-      try { seen = await api("presence/interval", { interval: +select.value }); } catch (e) { showError(e); }
-      drawPoints();
+    const text = h("span", {}), select = h("select", { "aria-label": _("Fréquence de la vérification"), title: _("Fréquence de la vérification du plan. Ce que vous surveillez est testé chaque minute dans tous les cas."), disabled: !canEdit(), onchange: async () => {
+      try { show(await api("presence/interval", { interval: +select.value })); } catch (e) { showError(e); }
+      status.draw();
     } }, Object.entries(LABELS).map(([v, l]) => h("option", { value: v }, l)));
     let asked = false, soon = null;
     const progress = ring();
     const now = h("button", { class: "btn rond", icon: "rotate-cw", title: _("Vérifier maintenant"), "aria-label": _("Vérifier maintenant"), onclick: async () => {
       if (asked) return;
       asked = true; turn();
-      try { seen = await api("presence/scan", {}); await reload(); } catch (e) { showError(e); }
-      asked = false; drawPoints();
+      try { show(await api("presence/scan", {})); await reload(); } catch (e) { showError(e); }
+      asked = false; status.draw();
     } });
     now.append(progress.el);
     // La flèche tourne pendant chaque passage, demandé ou automatique, et finit toujours son tour.
@@ -1735,12 +1831,13 @@ async function pageNetwork(root, page) {
       if (on) progress.run(asked ? 0 : seen.elapsed, seen.took); else progress.end();
     };
     now.addEventListener("animationiteration", () => { if (now.getAttribute("aria-busy") !== "true") now.classList.remove("tourne"); });
-    const key = (kind, cls, label) => h("span", {}, h("i", { class: kind + " " + cls }), label);
+    const key = (kind, cls, label) => h("span", {}, h("i", { class: kind + " " + cls }), label), group = (title, ...keys) => h("div", { class: "legende" }, h("strong", {}, title), keys);
     const el = h("div", { class: "sousplan" },
       h("div", { class: "legendes" },
-        h("div", { class: "legende" }, key("case", "fixe", _("bail fixe en cours")), key("case", "reserve", _("bail fixe sans bail en cours")), key("case", "dynamique", _("bail dynamique")),
-          key("case", "plage", _("plage automatique")), key("case", "connu", _("hors DHCP")), key("case", "port-ferme", _("un port surveillé ne répond pas")), key("case", "muette", _("machine surveillée muette"))),
-        h("div", { class: "legende" }, key("point", "up", _("répond")), key("point", "lost", _("ne répond plus")), key("point", "down", _("muette depuis 10 min ou plus")))),
+        group(_("Case : l'adresse"), key("case", "fixe", _("bail fixe, utilisé")), key("case", "reserve", _("bail fixe, pas utilisé en ce moment")), key("case", "dynamique", _("bail dynamique")),
+          key("case", "plage", _("libre, dans la plage automatique")), key("case", "connu", _("connue, sans bail DHCP"))),
+        group(_("Barrette : la machine"), key("point", "up", _("en ligne")), key("point", "lost", _("hors ligne depuis moins de 10 min")), key("point", "down", _("hors ligne depuis plus longtemps"))),
+        group(_("Case rouge : une panne sur ce que vous surveillez"), key("case", "port-ferme", _("la machine est en ligne, mais un port est fermé ou sans réponse")), key("case", "hors-ligne", _("la machine entière est hors ligne")))),
       h("div", { class: "presence" }, text, select, now));
     el.draw = () => {
       el.hidden = !net.views.length;
@@ -1751,7 +1848,7 @@ async function pageNetwork(root, page) {
       turn();
       // Un passage dure quelques secondes : on relit plus vite pour en montrer la fin.
       clearTimeout(soon);
-      if (seen.busy && !asked) soon = setTimeout(() => { if (el.isConnected) page.points().catch(() => {}); }, 1000);
+      if (seen.busy && !asked) soon = setTimeout(() => { if (el.isConnected) pulse().catch(() => {}); }, 1000);
     };
     return el;
   }
@@ -1768,9 +1865,9 @@ async function pageNetwork(root, page) {
     const fill = () => {
       const [name, text] = about.get(ip) || [];
       if (text === undefined) return hide();
-      const p = seen.hosts[ip], open = portsText(seen.ports[ip] || []);
+      const open = portsText(seen.ports[ip] || []);
       box.replaceChildren(h("p", {}, h("strong", { class: "num" }, ip), name && h("span", {}, name)), h("p", {}, text),
-        h("p", {}, p && h("i", { class: "point devant " + p.state }), presenceText(seen, ip)), open && h("p", {}, open));
+        h("p", {}, seen.hosts[ip] && hostPoint(ip, "devant"), hostText(ip)), ...(open ? [h("p", {}, _("Ports surveillés : {0}.", open))] : []));
     };
     const show = () => { box.hidden = false; fill(); if (!box.hidden) place(); };
     const hide = () => { clearTimeout(timer); ip = null; box.hidden = true; };
@@ -1801,7 +1898,7 @@ async function pageNetwork(root, page) {
     about.clear();
     if (!net.views.length) {
       map.replaceChildren(h("div", { class: "cadre vide" }, h("p", {}, _("Aucune plage DHCP n'est configurée : dnsmasq n'attribue pas d'adresses.")),
-        h("p", {}, h("a", { class: "btn", href: "#reglages" }, _("Définir une plage")), " ", h("button", { class: "btn ecrit", onclick: () => scopeForm().catch(showError) }, _("Choisir les adresses à surveiller")))), h("br"));
+        h("p", {}, h("a", { class: "btn", href: "#reglages" }, _("Définir une plage")), " ", h("button", { class: "btn ecrit", onclick: () => scopeForm().catch(showError) }, _("Choisir les adresses à afficher")))), h("br"));
       return;
     }
     const label = (a) => [24, 16, 8, 0].map((s) => Math.floor(a / 2 ** s) % 256).join(".");
@@ -1837,7 +1934,7 @@ async function pageNetwork(root, page) {
       if (edges.includes(ip)) cls = "bord";
       else if (d && d.ip !== ip) { cls = "dynamique"; who = d.name || d.macs[0]; text = _("utilise encore cette adresse, passera sur {0}", d.ip); }
       else if (d && d.kind === "hors DHCP") { cls = "connu"; who = d.name || d.macs[0]; text = _("sans bail DHCP"); }
-      else if (d && d.reservation) { cls = d.lease && d.lease.ip === ip ? "fixe" : "reserve"; who = d.name || d.macs[0]; text = cls === "fixe" ? _("bail fixe en cours") : _("bail fixe, pas de bail en cours"); }
+      else if (d && d.reservation) { cls = d.lease && d.lease.ip === ip ? "fixe" : "reserve"; who = d.name || d.macs[0]; text = cls === "fixe" ? _("bail fixe, utilisé") : _("bail fixe, pas utilisé en ce moment"); }
       else if (d) { cls = "dynamique"; who = d.name || d.macs[0]; text = _("bail dynamique"); }
       else if (net.own.includes(ip)) { cls = "connu"; text = _("ce serveur"); }
       else if (net.gateway === ip) { cls = "connu"; text = _("passerelle"); }
@@ -1851,7 +1948,7 @@ async function pageNetwork(root, page) {
         onclick: () => {
           if (d || names.length || !canEdit() || net.own.includes(ip) || net.gateway === ip) openSheet(ip);
           else reservationForm(net, { ip });
-        }, oncontextmenu: (e) => addressMenu(e, ip) }, String(i), cls !== "bord" && h("i", { class: "point", "data-of": ip }));
+        }, oncontextmenu: (e) => addressMenu(e, ip) }, String(i), cls !== "bord" && hostPoint(ip));
       cells.push(cell);
     }
     const grid = h("div", { class: "plan", role: "group", "aria-label": _("Plan d'adressage {0}", title) }, cells);
@@ -1868,7 +1965,7 @@ async function pageNetwork(root, page) {
       cells[at].tabIndex = -1; to.tabIndex = 0; to.focus();
     });
     map.replaceChildren(
-      ...(blocks.length > 1 ? [h("div", { class: "blocs" }, blocks.map((b) => h("button", { class: b.id === block ? "btn fort" : "btn", "data-from": String(b.first), "data-to": String(b.last), onclick: () => { block = b.id; drawMap(); drawPoints(); } }, b.title)))] : []),
+      ...(blocks.length > 1 ? [h("div", { class: "blocs" }, blocks.map((b) => h("button", { class: b.id === block ? "btn fort" : "btn", "data-from": String(b.first), "data-to": String(b.last), onclick: () => { block = b.id; drawMap(); refreshLive(); } }, b.title)))] : []),
       grid);
   }
 
@@ -1885,7 +1982,7 @@ async function pageNetwork(root, page) {
     }
     table.replaceChildren(h("table", {}, sortable([["ip", _("Adresse")], ["name", _("Nom")], ["mac", "MAC"], ["lease", _("Bail")], [null, ""]], sort, drawTable),
       h("tbody", {}, rows.map(row))));
-    drawPoints();
+    refreshLive();
   }
 
   function row(d) {
@@ -1902,14 +1999,14 @@ async function pageNetwork(root, page) {
     const ack = d.new.length > 0 && h("button", { class: "lien", onclick: () => known(ack, d.new) }, _("Je le connais"));
     return h("tr", { "data-ip": d.ip, onmouseenter: () => point(d.ip, true), onmouseleave: () => point(d.ip, false),
       oncontextmenu: (e) => { e.preventDefault(); deviceMenu(d, e.clientX, e.clientY); } },
-      h("td", { class: "ip" }, d.ip && !d.ip.includes(":") && d.kind !== "parti" && h("i", { class: "point", "data-of": d.lease ? d.lease.ip : d.ip }),
+      h("td", { class: "ip" }, d.ip && !d.ip.includes(":") && d.kind !== "parti" && hostPoint(d.lease ? d.lease.ip : d.ip),
         open ? h("button", { class: "lien adresse", onclick: () => openSheet(d.ip) }, d.ip) : d.ip || h("span", { class: "domaine" }, _("automatique"))),
       h("td", {}, d.name || h("span", { class: "faible" }, _("sans nom")), r && r.pending && h("span", { class: "marque attente" }, _("en attente")),
         d.new.length > 0 && h("span", { class: "marque nouveau" }, _("nouveau")),
         d.names.length > 0 && h("span", { class: "sous" }, _("DNS : {0}", d.names.join(", "))),
-        d.services.length > 0 && h("span", { class: "sous" }, `${d.services.length > 1 ? _("Services") : _("Service")} : ${d.services.join(", ")}`),
+        d.services.length > 0 && h("span", { class: "sous" }, d.services.length > 1 ? _("Services : {0}", d.services.join(", ")) : _("Service : {0}", d.services[0])),
         extra && h("span", { class: "sous" }, extra),
-        !d.gone && seen.faults[d.ip] && h("span", { class: "panne" }, icon("triangle-alert"), seen.faults[d.ip] === "machine" ? _("machine surveillée muette") : _("ne répond plus : {0}", (seen.ports[d.ip] || []).filter((x) => x.down).map(portName).join(", "))),
+        open && h("span", { class: "panne", hidden: true }, icon("triangle-alert"), alive("span", "", d.ip, 0, "fault")),
         d.warn.map((w) => h("span", { class: "avert" }, w))),
       h("td", {}, h("span", { class: "mono" }, d.macs.join(", ")), d.random && h("span", { class: "sous",
         title: _("Générée par un logiciel et non par un fabricant : téléphone en « adresse privée », machine virtuelle ou conteneur.") }, _("MAC aléatoire"))),
@@ -1942,7 +2039,7 @@ async function scopeForm() {
   // « 99 » suffit comme dernière adresse : le début est celui de la première.
   const tidy = (r) => { const first = r.first.trim(), last = r.last.trim(); return { first, last: /^\.?\d{1,3}$/.test(last) && isIp(first) ? first.replace(/\d+$/, last.replace(".", "")) : last }; };
   const size = (r) => { const { first, last } = tidy(r); return isIp(first) && isIp(last) ? Math.max(0, ipNum(last) - ipNum(first) + 1) : 0; };
-  const count = () => { const n = rows.reduce((sum, r) => sum + size(r), 0); total.textContent = several(n, _("{0} adresse surveillée, {1} au maximum."), _("{0} adresses surveillées, {1} au maximum."), now.most); };
+  const count = () => { const n = rows.reduce((sum, r) => sum + size(r), 0); total.textContent = several(n, _("{0} adresse, {1} au maximum."), _("{0} adresses, {1} au maximum."), now.most); };
   const input = (r, key, label) => h("input", { value: r[key], "aria-label": label, placeholder: key === "first" ? "192.168.1.1" : "192.168.1.254", autocomplete: "off", inputmode: "decimal",
     oninput: (e) => { r[key] = e.target.value; count(); }, onchange: (e) => { Object.assign(r, tidy(r)); e.target.value = r[key]; } });
   const draw = () => {
@@ -1955,8 +2052,8 @@ async function scopeForm() {
   const tail = (ip) => "." + ip.split(".").pop();
   const ready = (text, r) => h("button", { class: "lien", type: "button", onclick: () => put(r) }, text);
   draw();
-  formDialog({ title: _("Adresses surveillées"), action: _("Enregistrer"), body: [
-    h("p", {}, _("Le plan montre ces adresses, et HomeNetwork vérifie qui y répond. C'est indépendant du DHCP : les plages qu'il distribue ne changent pas.")),
+  formDialog({ title: _("Adresses du plan"), action: _("Enregistrer"), body: [
+    h("p", {}, _("Le plan montre ces adresses, et HomeNetwork vérifie qui y est en ligne. C'est indépendant du DHCP : les plages qu'il distribue ne changent pas.")),
     box, total, h("div", { class: "prets" }, h("span", { class: "petit faible" }, _("Choisir d'un clic")),
       now.whole.map((n) => ready(_("Tout le réseau {0}{1}", n.cidr, n.card ? ` (${n.card})` : ""), n)),
       now.pools.map((p) => ready(_("Seulement la plage DHCP, {0} à {1}", p.first, tail(p.last)), p)),
@@ -1966,7 +2063,7 @@ async function scopeForm() {
     if (!scope.length) throw new Error(_("Indiquez au moins une plage d'adresses."));
     await api("presence/scope", { scope });
     await reload();
-    toast(_("Adresses surveillées enregistrées."));
+    toast(_("Adresses du plan enregistrées."));
   } });
 }
 
@@ -1996,6 +2093,7 @@ async function forgetAddress(ip) {
   let a;
   try { a = await api("address/" + ip); } catch (e) { return showError(e); } finally { forgetting = false; }
   if (!a.leftovers) return showError(new Error(_("{0} sert encore, ou répond de nouveau. Rechargez la page.", ip)));
+  show(a.presence);
   const { device, names, services, kept } = a.leftovers, ports = a.presence.ports[ip] || [], many = services.length > 1;
   const short = (list) => list.map((n) => shortName(n, a.net.domain)).join(", "), called = services.map((v) => v.short).join(", ");
   const npm = services.some((v) => v.npm), direct = services.some((v) => v.direct), alone = !device && !names.length;        // plus que des services : les retirer est tout l'objet de la question
@@ -2004,7 +2102,7 @@ async function forgetAddress(ip) {
     !alone && services.length && ["services", { label: many ? _("Retirer aussi les services {0}", called) : _("Retirer aussi le service {0}", called), checked: false,
       hint: `${npm ? _("Du DNS et de NPM. Dans NPM, c'est immédiat et sans retour en arrière.") : _("Du DNS, à appliquer ensuite.")}${direct ? _(" Sinon, l'adresse reste affichée.") : ""}` }]].filter(Boolean);
   confirmDialog({ title: _("Supprimer {0} ?", ip), action: _("Supprimer"), working: "…", options: options.map(([, o]) => o),
-    text: [device ? _("Cette machine n'a ni bail ni réservation ({0}).", presenceText(a.presence, ip)) + " " + (direct || kept.length ? _("HomeNetwork l'oublie.") : _("HomeNetwork l'oublie, et son adresse redevient libre.")) + " " + _("Si elle répond de nouveau, elle sera signalée comme un nouvel appareil.")
+    text: [device ? _("Cette machine n'a ni bail ni réservation ({0}).", hostText(ip)) + " " + (direct || kept.length ? _("HomeNetwork l'oublie.") : _("HomeNetwork l'oublie, et son adresse redevient libre.")) + " " + _("Si elle répond de nouveau, elle sera signalée comme un nouvel appareil.")
       : _("Rien ne répond à cette adresse, qui n'a ni bail ni réservation."),
     !device && names.length && _("Elle est connue par le DNS : {0}.", short(names.map((r) => r.name))) + " " + (names.length > 1 ? _("Ces noms seront retirés quand vous appliquerez les modifications.") : _("Ce nom sera retiré quand vous appliquerez les modifications.")),
     alone && (many ? _("Les services {0}, qui y mènent, partent avec elle. Leurs noms DNS disparaîtront quand vous appliquerez les modifications.", called) : _("Le service {0}, qui y mène, part avec elle. Ses noms DNS disparaîtront quand vous appliquerez les modifications.", called)),
@@ -2199,8 +2297,8 @@ async function pageNotify(root, page) {
     };
     what.replaceChildren(h("div", { class: "cadre quoi" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, _("Événement")), ways.map(([id, c]) => h("th", { class: "croix" + (c.on ? "" : " coupe") }, CHANNEL_TITLE[id](), !c.on && h("span", { class: "sous" }, _("coupé")))))),
       a.groups.map((x) => h("tbody", {}, h("tr", { class: "rubrique" }, h("th", { colspan: String(ways.length + 1), scope: "rowgroup" }, x.title)), x.kinds.map((k) => {
-        const m = a.measures[k.id];
-        return h("tr", { "data-sorte": k.id }, h("td", {}, k.label, k.hint && h("span", { class: "sous" }, k.hint), m && h("span", { class: "sous mesure" }, h("i", { class: "point " + (m.ok ? "up" : "ferme") }), _("En ce moment : {0}.", m.text))), ways.map((w) => cell(k, w)));
+        const m = tellMeasure(h("span", { class: "sous mesure", "data-mesure": k.id }), a.measures[k.id]);
+        return h("tr", { "data-sorte": k.id }, h("td", {}, k.label, k.hint && h("span", { class: "sous" }, k.hint), m), ways.map((w) => cell(k, w)));
       }))))));
   }
 
@@ -2211,9 +2309,16 @@ async function pageNotify(root, page) {
       drawWhen();
     } }, waitOptions(a.waits[""] || 0));
     when.replaceChildren(h("div", { class: "delai-commun" }, field(_("Annoncer une panne"), box,
-      _("Une panne est confirmée au deuxième essai raté, en une minute environ. Avec un délai, une coupure plus courte passe sous silence, son retour aussi.")),
-    h("p", { class: "faible petit" }, _("Vaut pour les machines, les ports, les services, les reverse proxies et les serveurs DNS en amont. Un arrêt de dnsmasq est toujours annoncé tout de suite. Pour faire une exception, utilisez l'horloge à côté d'une cloche."))));
+      _("Chaque test se fait une fois par minute. S'il échoue, un second essai quinze secondes plus tard confirme la panne : le bandeau rouge s'affiche, et l'alerte part. Avec un délai, seule l'alerte attend ; une coupure plus courte n'est pas annoncée, son retour non plus.")),
+    h("p", { class: "faible petit" }, _("Vaut pour les machines, les ports, les services, les reverse proxies et les serveurs DNS d'Internet. Un arrêt de dnsmasq est toujours annoncé tout de suite. Pour faire une exception, utilisez l'horloge à côté d'une cloche."))));
   }
+
+  function tellMeasure(el, m) {
+    el.hidden = !m;
+    if (m) el.replaceChildren(h("i", { class: "point " + (m.ok ? "up" : "ferme") }), _("En ce moment : {0}.", m.text));
+    return el;
+  }
+  const serviceLook = (s) => (!s || s.ok === null || s.ok === undefined ? "" : s.ok ? "up" : "ferme");
 
   function drawWho() {
     const ring = (data, label, x) => bell(x.on, label, async (v) => { await api("alerts/bell", { ...data, on: v }); x.on = v; });
@@ -2221,35 +2326,35 @@ async function pageNotify(root, page) {
       data.service ? delay(a, "tile:" + data.service, "", data, label) : data.port ? delay(a, `port:${data.ip}:${data.port}`, "machine:" + data.ip, data, label) : delay(a, "machine:" + data.ip, "", data, label, { class: x.ports.length ? "toujours" : "" }));
     const other = h("select", { "aria-label": _("Ajouter une machine"), onchange: async () => { try { await api("alerts/bell", { ip: other.value, on: true }); await page.refresh(); } catch (e) { showError(e); } } },
       h("option", { value: "" }, _("Ajouter une machine…")), a.others.map((x) => h("option", { value: x.ip }, x.name)));
-    const point = (state) => h("i", { class: "point " + state });
-    who.replaceChildren(h("p", { class: "faible" }, _("Une cloche allumée vous prévient quand la machine, le port ou le service ne répond plus, puis quand il revient. Au clic droit sur une adresse du plan, les mêmes cloches.")),
+    who.replaceChildren(h("p", { class: "faible" }, _("Une cloche allumée vous prévient quand la machine est hors ligne, ou quand le port ou le service ne répond plus, puis quand c'est rétabli. Les mêmes cloches sont dans la fiche d'une adresse et au clic droit sur le plan.")),
       h("div", { class: "cadre machines" }, a.machines.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, _("Machine")), h("th", {}, _("Ports surveillés")))), h("tbody", {}, a.machines.map((m) => h("tr", { "data-ip": m.ip },
-        h("td", {}, pill({ ip: m.ip }, m.name, m, point(m.state))),
-        h("td", {}, h("div", { class: "puces" }, m.ports.map((p) => pill({ ip: m.ip, port: p.port }, portName(p), p, portPoint(p))), h("button", { class: "lien", onclick: () => portsForm(m.ip, m.ports.map((p) => p.port), () => page.refresh()).catch(showError) }, m.ports.length ? _("Modifier les ports") : _("Surveiller des ports"))))))))
+        h("td", {}, pill({ ip: m.ip }, m.name, m, hostPoint(m.ip))),
+        h("td", {}, h("div", { class: "puces" }, m.ports.map((p) => pill({ ip: m.ip, port: p.port }, portName(p), p, portPoint(m.ip, p.port))), h("button", { class: "lien", onclick: () => portsForm(m.ip, m.ports.map((p) => p.port), () => page.refresh()).catch(showError) }, m.ports.length ? _("Modifier les ports") : _("Surveiller des ports"))))))))
         : h("p", { class: "vide" }, _("Aucune machine pour l'instant."))),
       ...(a.others.length ? [h("div", { class: "outils" }, other)] : []),
       h("h3", { class: "sous-titre" }, _("Services publiés")),
-      a.services.length ? h("div", { class: "puces" }, a.services.map((s) => pill({ service: s.id }, s.title, s, point(s.ok === null || s.ok === undefined ? "" : s.ok ? "up" : "down")))) : h("p", { class: "faible" }, _("Aucun service derrière un reverse proxy.")));
+      a.services.length ? h("div", { class: "puces" }, a.services.map((s) => pill({ service: s.id }, s.title, s, h("i", { class: "point " + serviceLook(s), "data-service": s.id })))) : h("p", { class: "faible" }, _("Aucun service derrière un reverse proxy.")));
   }
 
-  page.refresh = async () => { a = await api("alerts/page"); drawWhere(); drawWhat(); drawWhen(); drawWho(); };
+  page.refresh = async () => { a = await api("alerts/page"); drawWhere(); drawWhat(); drawWhen(); drawWho(); show(a.presence, new Set(a.machines.map((m) => m.ip))); };
   await page.refresh();
+  // Ce qui change sans qu'on y touche : les envois, les mesures, les services. Le reste ne se redessine pas : une liste ouverte se fermerait.
+  every(page, 10, async () => {
+    const fresh = await api("alerts/page"), moved = JSON.stringify([a.channels, a.broken]) !== JSON.stringify([fresh.channels, fresh.broken]);
+    if (moved && !where.contains(document.activeElement)) { a.channels = fresh.channels; a.broken = fresh.broken; drawWhere(); }
+    for (const el of what.querySelectorAll("[data-mesure]")) tellMeasure(el, fresh.measures[el.dataset.mesure]);
+    for (const el of who.querySelectorAll("[data-service]")) el.className = "point " + serviceLook(fresh.services.find((s) => s.id === el.dataset.service));
+  });
 }
 
 // ---------------------------------------------------------------- ports surveillés
-
-const PORT_STATES = { open: ["up", _("ouvert")], closed: ["ferme", _("fermé")], silent: ["lost", _("ne répond pas")], "": ["", _("pas encore testé")] };
-const portName = (p) => (p.name ? `${p.name} (${p.port})` : _("port {0}", p.port));
-const portsText = (list) => list.map((p) => `${portName(p)} ${PORT_STATES[p.state][1]}`).join(", ");
-const portPoint = (p) => h("i", { class: "point " + PORT_STATES[p.state][0] });
 
 /** Bas du menu d'une adresse : ses notifications, puis ses ports, un par ligne. Un clic teste le port sans fermer le menu ; la cloche prévient quand il ne répond plus. */
 function portItems(ip, list, a) {
   const rings = a.bell;
   const row = (p) => {
-    const text = PORT_STATES[p.state][1] + (p.state === "open" && p.ms !== null ? _(", {0} ms", p.ms) : "");
-    const test = h("button", { role: "menuitem", class: "tester", title: _("Tester ce port maintenant"), "aria-label": _("{0}, {1}. Tester maintenant", portName(p), text), onclick: () => again(p.port, [node]) },
-      portPoint(p), h("span", { class: "service" }, p.name || _("Port")), h("span", { class: "num" }, String(p.port)), h("span", { class: "resultat" }, text));
+    const test = h("button", { role: "menuitem", class: "tester", title: _("Tester ce port maintenant"), onclick: () => again(p.port, [node]) },
+      portPoint(ip, p.port), h("span", { class: "service" }, p.name || _("Port")), h("span", { class: "num" }, String(p.port)), alive("span", "resultat", ip, p.port, "port"));
     const node = h("div", { class: "port", "data-port": p.port }, test, rings && ringer(ip, a, p.port, portName(p), { role: "menuitemcheckbox" }), canEdit() && h("button", { role: "menuitem", class: "danger oter", title: _("Ne plus surveiller ce port"), "aria-label": _("Retirer {0}", portName(p)), onclick: async () => {
       try { await savePorts(ip, rows.filter((n) => n.isConnected && n !== node).map((n) => +n.dataset.port)); } catch (e) { closeMenu(); return showError(e); }
       const next = node.nextElementSibling || node.previousElementSibling;
@@ -2259,24 +2364,15 @@ function portItems(ip, list, a) {
     return node;
   };
   let rows = [];
-  /** Teste un port, ou tous (port 0), et remplace les lignes concernées. */
+  /** Teste un port, ou tous (port 0). Les lignes concernées se mettent à jour d'elles-mêmes, comme le reste de la page. */
   const again = async (port, nodes) => {
-    nodes.forEach((n) => { n.querySelector(".resultat").textContent = _("test…"); n.querySelector(".point").className = "point essai"; });
-    let now;
-    try { now = (await api("ports/test", { ip, port })).ports[ip] || []; } catch (e) { closeMenu(); return showError(e); }
-    for (const old of nodes) {
-      const p = now.find((x) => x.port === +old.dataset.port), had = old.contains(document.activeElement);
-      if (!p || !old.isConnected) continue;
-      const fresh = row(p);
-      old.replaceWith(fresh);
-      rows = rows.map((n) => (n === old ? fresh : n));
-      if (had) fresh.querySelector("button").focus();
-    }
-    if (current && current.points) current.points();
+    const marks = nodes.flatMap((n) => [...n.querySelectorAll(".tester [data-host]")]);
+    marks.forEach((el) => { el.dataset.busy = "1"; if (el.dataset.say) el.textContent = _("test…"); else el.className = "point essai"; });
+    try { const now = await api("ports/test", { ip, port }); marks.forEach((el) => delete el.dataset.busy); show(now); refreshLive(); } catch (e) { closeMenu(); showError(e); }
   };
   rows = list.map(row);
   const all = h("button", { role: "menuitem", onclick: () => again(0, rows.filter((n) => n.isConnected)) }, _("Tester tous les ports"));
-  const machine = rings && h("div", { class: "port" }, h("button", { role: "menuitem", class: "tester seul", onclick: () => lamp.click() }, _("Me prévenir si elle ne répond plus")), null);
+  const machine = rings && h("div", { class: "port" }, h("button", { role: "menuitem", class: "tester seul", onclick: () => lamp.click() }, _("Me prévenir si elle est hors ligne")), null);
   const [lamp, clock] = rings ? ringer(ip, a, 0, _("cette machine"), { role: "menuitemcheckbox" }) : [];
   if (machine) machine.append(lamp, clock);
   const notify = rings && !a.own ? [[{ node: h("p", {}, h("span", {}, _("Notifications"))) }, { node: machine },
@@ -2286,8 +2382,7 @@ function portItems(ip, list, a) {
 }
 
 async function savePorts(ip, ports) {
-  await api("ports/host", { ip, ports });
-  if (current && current.points) await current.points();
+  show(await api("ports/host", { ip, ports }));
 }
 
 /** Liste de ports modifiable : des étiquettes à retirer, et un champ pour en ajouter. */
@@ -2320,10 +2415,10 @@ function portEditor(ports, known) {
 async function portsForm(ip, ports, done = () => {}) {
   const { presets, known } = await api("ports"), editor = portEditor(ports, known);
   const select = h("select", { onchange: () => { const p = presets.find((x) => x.id === select.value); if (p) editor.put(p.ports); select.value = ""; } },
-    h("option", { value: "" }, _("Choisir une liste…")), presets.map((p) => h("option", { value: p.id }, `${p.name} : ${p.ports.join(", ")}`)));
+    h("option", { value: "" }, _("Choisir une liste…")), presets.map((p) => h("option", { value: p.id }, _("{0} : {1}", p.name, p.ports.join(", ")))));
   const d = formDialog({ title: _("Ports surveillés de {0}", ip), action: _("Enregistrer"), working: _("Test des ports…"), body: [
     presets.length > 0 && field(_("Partir d'une liste"), select, _("Ses ports s'ajoutent ci-dessous. Retirez ceux dont vous n'avez pas besoin.")), editor.el,
-    h("p", { class: "petit faible" }, _("Ports TCP. Ils sont testés à la même fréquence que la présence des machines.")),
+    h("p", { class: "petit faible" }, _("Ports TCP, testés une fois par minute.")),
     h("div", { class: "prets" }, h("button", { class: "lien", type: "button", onclick: () => editor.clear() }, _("Tout retirer")),
       h("button", { class: "lien", type: "button", onclick: () => { d.close(); presetsDialog().catch(showError); } }, _("Gérer les listes")))],
   save: async () => { await savePorts(ip, editor.value()); if (sheet) await sheet(); await done(); toast(_("Ports enregistrés et testés.")); } });
@@ -2367,7 +2462,8 @@ const npmTarget = (n) => `${n.scheme}://${n.host}:${n.port}${n.certificate_id ? 
 async function openSheet(ip) {
   const box = h("div", { class: "contenu fiche" });
   const draw = async () => {
-    const a = await api("address/" + ip), { net, device: d } = a, p = a.presence.hosts[ip], open = a.presence.ports[ip] || [];
+    const a = await api("address/" + ip), { net, device: d } = a, open = a.presence.ports[ip] || [];
+    show(a.presence);
     const button = (label, onclick, danger) => h("button", { class: "lien ecrit" + (danger ? " danger" : ""), onclick }, label);
     const part = (title, actions, ...kids) => h("section", {}, h("header", {}, h("h3", {}, title), h("div", { class: "outils ecrit" }, actions)), kids);
     const wait = (on) => on && h("span", { class: "marque attente" }, _("en attente"));
@@ -2395,9 +2491,9 @@ async function openSheet(ip) {
     const proxies = net.proxies.filter((x) => x.ip === ip);
 
     box.replaceChildren(
-      h("div", {}, h("h2", {}, h("i", { class: "point " + (p ? p.state : "") }), h("span", { class: "num" }, ip),
+      h("div", {}, h("h2", {}, hostPoint(ip), h("span", { class: "num" }, ip),
         h("span", { class: "domaine" }, ` ${d ? d.name || _("sans nom") : a.own ? _("ce serveur") : a.router ? _("passerelle") : _("libre")}`)),
-      h("p", { class: "faible petit" }, [presenceText(a.presence, ip), d && d.macs.join(", "), d && d.random && _("MAC aléatoire")].filter(Boolean).join(", "))),
+      h("p", { class: "faible petit" }, alive("span", "", ip, 0, "host"), ["", d && d.macs.join(", "), d && d.random && _("MAC aléatoire")].filter((x) => x === "" || x).join(", "))),
       ...(d ? d.warn.map((w) => h("p", { class: "avertissement" }, w)) : []),
       ...(d && d.new.length ? [h("p", { class: "avertissement bleu" }, _("Nouvel appareil. "), button(_("Je le connais"), (e) => known(e.target, d.new)))] : []),
       part(_("Adresse (DHCP)"), d && !r && d.macs.length > 0 ? button(_("Fixer l'adresse"), () => fixAddress(net, d)) : !d && !a.own && !a.router && button(_("Réserver"), () => reservationForm(net, { ip })), dhcp),
@@ -2408,13 +2504,12 @@ async function openSheet(ip) {
           : !proxies.length && h("p", { class: "faible" }, canPublish(net) ? _("Aucun service publié depuis cette adresse.") : _("Pour publier un service, il faut un domaine local et un reverse proxy.")),
         npmNotes(net)),
       !ip.includes(":") && part(_("Ports surveillés"), [button(open.length ? _("Ajouter ou retirer") : _("Surveiller des ports"), () => portsForm(ip, open.map((x) => x.port)).catch(showError))],
-        open.length ? h("ul", { class: "lignes" }, open.map((x) => h("li", {}, h("div", {}, h("i", { class: `point devant ${PORT_STATES[x.state][0]}` }), h("strong", {}, portName(x)),
-          h("span", { class: "sous" }, PORT_STATES[x.state][1] + (x.at ? _(" depuis {0}", duration(a.presence.now - x.since)) : ""))),
-        h("div", {}, a.bell && ringer(ip, a, x.port, portName(x)), h("button", { class: "lien", onclick: (e) => busy(e.target, _("Test…"), async () => { try { await api("ports/test", { ip, port: x.port }); await draw(); } catch (err) { showError(err); } }) }, _("Tester"))))))
+        open.length ? h("ul", { class: "lignes" }, open.map((x) => h("li", {}, h("div", {}, portPoint(ip, x.port, "devant"), h("strong", {}, portName(x)), alive("span", "sous", ip, x.port, "why")),
+        h("div", {}, a.bell && ringer(ip, a, x.port, portName(x)), h("button", { class: "lien", onclick: (e) => busy(e.target, _("Test…"), async () => { try { show(await api("ports/test", { ip, port: x.port })); } catch (err) { showError(err); } }) }, _("Tester"))))))
           : h("p", { class: "faible" }, _("Aucun."))),
       a.bell && !ip.includes(":") && part(_("Notifications"), h("a", { class: "lien", href: "#notifications", onclick: () => dialog.close() }, a.channels ? _("Toutes les notifications") : _("Choisir par où être prévenu")),
-        a.own ? h("p", { class: "faible" }, open.length ? _("La cloche à côté d'un port prévient quand il ne répond plus.") : _("Surveillez un port pour être prévenu quand il ne répond plus."))
-          : h("ul", { class: "lignes" }, h("li", {}, h("div", {}, _("Me prévenir si elle ne répond plus"), h("span", { class: "sous" }, open.length ? _("La cloche à côté d'un port fait de même pour lui.") : _("Et quand elle répond de nouveau."))),
+        a.own ? h("p", { class: "faible" }, open.length ? _("La cloche à côté d'un port vous prévient quand il est fermé ou sans réponse.") : _("Surveillez un port pour être prévenu quand il est fermé ou sans réponse."))
+          : h("ul", { class: "lignes" }, h("li", {}, h("div", {}, _("Me prévenir si elle est hors ligne"), h("span", { class: "sous" }, open.length ? _("La cloche à côté d'un port vous prévient quand il est fermé ou sans réponse.") : _("Et quand elle est de nouveau en ligne."))),
             h("div", {}, ringer(ip, a, 0, _("cette machine")))))),
       a.ssh && part(_("Connexion SSH"), !a.ssh.list.length && button(_("Ajouter une connexion"), () => sshForm(a.ssh)),
         a.ssh.list.length ? h("ul", { class: "lignes" }, a.ssh.list.map((x) => h("li", {},
@@ -2459,7 +2554,7 @@ function serviceItem(data, v, withAddress) {
 /** Rappels sous les services : NPM pas relié, ou qui ne répond plus. */
 function npmNotes(data) {
   const link = (p, label) => h("button", { class: "lien ecrit", type: "button", onclick: () => proxyForm(data, p) }, label);
-  const broken = data.proxies.filter((p) => p.error).map((p) => h("p", { class: "avert petit" }, `${p.label} : ${p.error} `, link(p, _("Paramètres"))));
+  const broken = data.proxies.filter((p) => p.error).map((p) => h("p", { class: "avert petit" }, _("{0} : {1}", p.label, p.error) + " ", link(p, _("Paramètres"))));
   if (broken.length || !data.proxies.length || data.proxies.some((p) => p.connected)) return broken;
   return h("p", { class: "faible petit" }, _("Nginx Proxy Manager n'est pas relié : seul le DNS est géré. "), link(data.proxies[0], _("Le relier")));
 }
@@ -2551,13 +2646,13 @@ function serviceForm(data, { ip, service: v, addDirect }) {
     force.disabled = cert.value === "0";
     const dns = !v || v.cname_id || (addable && toDns.checked), short = name.value.trim().toLowerCase().replace(`.${data.domain}`, "");
     if (!ownName) direct.value = short ? `${short}.${data.direct}` : "";
-    const whole = completeName(direct.value, data), at = real.value.trim() || _("l'adresse réelle");
+    const whole = completeName(direct.value, data), at = real.value.trim();
     withDirectRow.hidden = !dns || !!had;
     directRow.hidden = !dns || (!had && !withDirect.checked);
-    const renamed = had && completeName(had, data) !== whole, moved = had && !renamed && at !== v.ip, usual = had === `${short}.${data.direct}`;
+    const renamed = had && completeName(had, data) !== whole, moved = had && !renamed && at && at !== v.ip, usual = had === `${short}.${data.direct}`;
     directHint.className = moved && !usual ? "avert" : "";
     directHint.textContent = !whole ? "" : renamed ? (usual && !v.direct_shared.length ? _("{0} sera remplacé par ce nom.", had) : _("{0} reste dans le DNS.", had))
-      : moved ? _("{0} mènera à {1}, pour tous ceux qui utilisent ce nom.", whole, at) : _("{0} mène à {1}. Un nom qui existe déjà convient, s'il mène à la même adresse.", whole, at);
+      : !at ? _("{0} mènera à l'adresse réelle.", whole) : moved ? _("{0} mènera à {1}, pour tous ceux qui utilisent ce nom.", whole, at) : _("{0} mène à {1}. Un nom qui existe déjà convient, s'il mène à la même adresse.", whole, at);
     createRow.hidden = !!host || !p.connected;
     zone.hidden = !p.connected || (!host && !create.checked);
     unlinked.hidden = p.connected;
@@ -2668,7 +2763,7 @@ function moveForm(data, from, services) {
       if (res.skipped.length) {
         const d = openDialog(h("div", { class: "contenu" }, h("h2", {}, `${plural(res.skipped.length, _("service n'a pas été déplacé"), _("services n'ont pas été déplacés"))}`),
           h("p", {}, several(res.skipped.length, _("Rien n'a changé pour lui : {1} continue de le servir."), _("Rien n'a changé pour eux : {1} continue de les servir."), from.label)),
-          h("ul", { class: "liste" }, res.skipped.map((x) => h("li", {}, h("strong", {}, shortName(x.name, data.domain)), ` : ${x.why}`))),
+          h("ul", { class: "liste" }, res.skipped.map((x) => h("li", {}, h("strong", {}, shortName(x.name, data.domain)), _(" : {0}.", x.why.replace(/\.$/, ""))))),
           h("div", { class: "boutons" }, h("button", { class: "btn", onclick: () => d.close() }, _("Fermer")))));
       }
     } });
@@ -3101,7 +3196,7 @@ async function pageSettings(root, page) {
   /** Menu des interfaces de cette machine, ou de leurs adresses. Une valeur que la machine n'a pas reste affichée, et signalée. */
   function listenSelect(key) {
     const bare = (a) => a.split("/")[0], cards = s.cards;
-    const options = key === "interface" ? cards.map((c) => [c.name, `${c.name} : ${c.addresses.map(bare).join(", ") || _("sans adresse")}${c.up ? "" : _(", éteinte")}`])
+    const options = key === "interface" ? cards.map((c) => [c.name, _("{0} : {1}", c.name, c.addresses.map(bare).join(", ") || _("sans adresse")) + (c.up ? "" : _(", éteinte"))])
       : cards.flatMap((c) => c.addresses.map((a) => [bare(a), `${bare(a)} (${c.name})`]));
     const what = key === "interface" ? _("Interface") : _("Adresse d'écoute");
     return function select(item) {
@@ -3176,7 +3271,7 @@ function gridForm(g, labels, { preview = () => {}, done }) {
     const now = Object.fromEntries(Object.entries(read()).map(([k, v]) => [k, +v || 0]));
     if (Object.entries(LIMITS).every(([k, [low, high]]) => !now[k] || (now[k] >= low && now[k] <= high))) preview(now);
   };
-  const inputs = Object.fromEntries(Object.entries(LIMITS).map(([k, [min, max]]) => [k, h("input", { type: "number", min, max, step: k === "width" || k === "height" ? 10 : 1, value: g[k] || "", placeholder: "automatique", oninput: show })]));
+  const inputs = Object.fromEntries(Object.entries(LIMITS).map(([k, [min, max]]) => [k, h("input", { type: "number", min, max, step: k === "width" || k === "height" ? 10 : 1, value: g[k] || "", placeholder: _("automatique"), oninput: show })]));
   const d = formDialog({ title: _("Disposition de l'accueil"), action: _("Enregistrer"), body: [
     h("p", {}, _("Un champ vide laisse HomeNetwork choisir. Sur un téléphone, l'accueil reste sur une colonne.")),
     h("div", { class: "deux" }, field(_("Colonnes"), inputs.columns, _("Moins si l'écran est trop étroit.")), field(_("Lignes"), inputs.rows, _("Les tuiles en trop passent sur une autre feuille, sous la grille.")),
@@ -3318,7 +3413,7 @@ function alertFields(a, only = "") {
 
   const forms = {
     ntfy() {
-      const url = line(n.url, { inputmode: "url", placeholder: "https://ntfy.exemple.fr" }), topic = line(n.topic, { placeholder: "homenetwork" }), user = line(n.user), key = secret(n.secret);
+      const url = line(n.url, { inputmode: "url", placeholder: _("https://ntfy.exemple.fr") }), topic = line(n.topic, { placeholder: "homenetwork" }), user = line(n.user), key = secret(n.secret);
       const auth = pick(n.auth, [["none", _("Aucune")], ["token", _("Jeton d'accès")], ["password", _("Nom et mot de passe")]]);
       const priority = pick(n.priority, [[3, _("Normale")], [4, _("Haute")], [5, _("Urgente")]]);
       const userRow = field(_("Nom du compte"), user), keyRow = field("", key), label = keyRow.firstChild;
@@ -3332,9 +3427,9 @@ function alertFields(a, only = "") {
     mail() {
       const known = MAILERS.find((x) => x[1] === m.host);
       const maker = pick(known ? known[0] : "", [["", _("Autre serveur")], ...MAILERS.map(([name]) => [name, name])]);
-      const host = line(m.host, { placeholder: "smtp.exemple.fr", autocapitalize: "none" }), port = line(m.port, { inputmode: "numeric", maxlength: "5" });
+      const host = line(m.host, { placeholder: _("smtp.exemple.fr"), autocapitalize: "none" }), port = line(m.port, { inputmode: "numeric", maxlength: "5" });
       const security = pick(m.security, [["tls", _("TLS (port 465)")], ["starttls", _("STARTTLS (port 587)")], ["none", _("Aucun")]]);
-      const user = line(m.user, { autocapitalize: "none" }), key = secret(m.secret), sender = line(m.sender, { inputmode: "email", autocapitalize: "none", placeholder: "moi@exemple.fr" }), to = line(m.to.join(", "), { inputmode: "email", autocapitalize: "none" });
+      const user = line(m.user, { autocapitalize: "none" }), key = secret(m.secret), sender = line(m.sender, { inputmode: "email", autocapitalize: "none", placeholder: _("moi@exemple.fr") }), to = line(m.to.join(", "), { inputmode: "email", autocapitalize: "none" });
       const clear = h("p", { class: "avertissement" }, _("Sans chiffrement, le message et le mot de passe circulent en clair. À réserver à un serveur de votre réseau."));
       const hint = h("small", {}), keyRow = field(_("Mot de passe"), key);
       keyRow.append(hint);
@@ -3379,7 +3474,7 @@ function alertBox() {
   api("alerts").then((a) => {
     const used = Object.entries(a.channels).filter(([, c]) => c.on), bad = used.filter(([, c]) => c.error);
     text.replaceChildren(...[h("p", {}, used.length ? _("Envoyées par {0}.", used.map(([id]) => CHANNEL_TITLE[id]()).join(", ")) : _("HomeNetwork peut vous prévenir par ntfy, par e-mail ou par un webhook : panne d'un service, nouvel appareil, dnsmasq arrêté.")),
-      ...bad.map(([id, c]) => h("p", { class: "avertissement" }, h("strong", {}, CHANNEL_TITLE[id]()), " : ", c.error)), a.broken && h("p", { class: "erreur" }, a.broken)].filter(Boolean));
+      ...bad.map(([id, c]) => h("p", { class: "avertissement" }, h("strong", {}, CHANNEL_TITLE[id]()), _(" : {0}.", c.error.replace(/\.$/, "")))), a.broken && h("p", { class: "erreur" }, a.broken)].filter(Boolean));
   }).catch(() => {});
   return box;
 }
@@ -3410,6 +3505,8 @@ function configBox() {
         download(await res.blob(), /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition"))[1]);
         draw();
         toast(_("Fichier téléchargé. Rangez-le ailleurs que sur ce serveur, et gardez la phrase de passe à part."));
+        const left = JSON.parse(decodeURIComponent(res.headers.get("X-Left-Out") || "[]"));
+        if (left.length) toast(_("Trop gros, ces fichiers ne sont pas dans l'export : {0}. Gardez-en une copie à part.", left.join(", ")), "panne");
       } });
     a.focus();
   }
@@ -3630,7 +3727,7 @@ async function pageRemote(root, page) {
   let data;
   const logins = h("section", {}), machines = h("section", { class: "suite" }), keys = h("section", { class: "suite" });
   root.append(h("div", { class: "entete" }, h("div", {}, h("h1", {}, _("Connexions")), h("p", {}, _("Un identifiant sert à autant de machines que vous voulez : son mot de passe n'est à mettre à jour qu'ici.")))), logins, machines, keys);
-  const dot = (x) => x.up !== null && h("i", { class: "point devant " + (x.up ? "up" : "down"), title: x.up ? _("La machine répond") : _("La machine ne répond pas") });
+  const dot = (x) => x.ip && hostPoint(x.ip, "devant");
   const link = (text, run, danger) => h("button", { class: danger ? "lien danger" : "lien", onclick: run }, text);
   const table = (heads, rows) => h("div", { class: "cadre" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map((t) => h("th", {}, t)))), h("tbody", {}, rows)));
 
@@ -3755,7 +3852,7 @@ async function pageRemote(root, page) {
       } });
   }
 
-  page.refresh = async () => { data = await api("ssh"); draw(); };
+  page.refresh = async () => { data = await api("ssh"); show(data.presence, new Set([...data.machines, ...data.free].map((x) => x.ip))); draw(); };
   await page.refresh();
   every(page, 15, page.refresh);
 }
@@ -3837,7 +3934,7 @@ async function start() {
     if (kept("langue-choisie")) { localStorage.removeItem("langue-choisie"); state.user.lang = LANG; api("me/look", { lang: LANG }).catch(() => {}); }
     if (wear(state.user, state.look)) return;
     if (state.setup === "new" && !(state.address && state.address.waiting) && pageId() !== "assistant") history.replaceState(null, "", "#assistant");
-    await refreshState();
+    await Promise.all([refreshState(), beat()]);
     await route();
   } catch (e) {
     if (!e.silent) $("#app").replaceChildren(h("main", {}, h("p", { class: "erreur" }, e.message)));
@@ -3847,4 +3944,9 @@ async function start() {
 window.addEventListener("hashchange", route);
 window.addEventListener("beforeunload", (e) => { if (dirty) e.preventDefault(); });
 setInterval(() => { if (state && !document.hidden) refreshState().catch(() => {}); }, 10000);
+let beating = false;
+const beat = async () => { if (!beating && state && !document.hidden) { beating = true; try { await pulse(); } catch { /* le prochain essai suffira */ } beating = false; } };
+setInterval(beat, 3000);
+// On revient sur cet onglet, souvent parce qu'une alerte vient d'arriver : tout se relit sans attendre.
+document.addEventListener("visibilitychange", () => { if (document.hidden) return; beat(); if (state) refreshState().catch(() => {}); wakers.forEach((run) => run()); });
 start();

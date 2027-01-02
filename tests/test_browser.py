@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from waitress.server import BaseWSGIServer, create_server  # noqa: E402
 
-from homenetwork import address, backup, dashboard, look, setup as guided, watch  # noqa: E402
+from homenetwork import address, backup, conf, dashboard, look, setup as guided, watch  # noqa: E402
 from homenetwork.security import WAITRESS, limited_channel  # noqa: E402
 from homenetwork.web import create_app  # noqa: E402
 from test_shell import NEW, SECRET, account, real, server, sudoer  # noqa: E402,F401
@@ -189,10 +189,14 @@ def test_customise_from_another_page(web):
 
 
 def test_every_page_opens_and_fits_a_phone(web):
+    (web.tmp / "hosts").write_text("10.0.0.70 tv tv.maison.lan\n# --- BEGIN PVE ---\n10.0.0.71 pve.maison.lan pve\n# --- END PVE ---\n")       # écrit par Proxmox : des boutons de plus dans Réglages
+    web.app.store.edit(conf.save_record, "TXT", {"name": "essai", "text": "une ligne vraiment longue " * 8}, None)
+    web.app.store.apply("admin")
     page = web.page("admin", viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     for name in PAGES:
         page.goto(web.url + "#" + name)
         page.wait_for_selector("main h1")
+        page.evaluate("document.querySelectorAll('main details').forEach((d) => { d.open = true; })")
         page.wait_for_timeout(300)
         assert page.locator("main > div > p.erreur").count() == 0, name
         assert page.evaluate("document.documentElement.scrollWidth") <= 390, name
@@ -200,6 +204,8 @@ def test_every_page_opens_and_fits_a_phone(web):
 
 def test_reader_sees_no_control(web):
     page = web.page("invite")
+    page.evaluate("openMenu(9, 9, ['un appareil'], [[false], []])")                          # rien de permis sur cet appareil : pas de menu vide, ni d'erreur
+    assert page.locator(".menu").count() == 0
     page.click("#admin")
     assert page.locator(".menu a").all_inner_texts() == ["DNS", "Proxy", "Réglages", "Fichiers", "Service", "Historique"] and page.locator(".menu button").all_inner_texts() == ["À propos"]
     page.keyboard.press("Escape")
@@ -422,7 +428,7 @@ def test_notifications_page(web, monkeypatch):
     small = web.page("admin", viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     small.goto(web.url + "#notifications")
     small.wait_for_selector(".quoi")
-    assert small.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert small.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
     photo(small, "notif-telephone")
 
 
@@ -434,7 +440,7 @@ def test_bells_in_the_address_menu(web):
     page.wait_for_selector("h1")
     page.evaluate("addressMenu(200, 80, '10.0.0.20')")
     page.wait_for_selector(".menu >> text=Choisir par où être prévenu")                       # aucun canal réglé : on y mène
-    page.click(".menu >> text=Me prévenir si elle ne répond plus")
+    page.click(".menu >> text=Me prévenir si elle est hors ligne")
     page.wait_for_selector(".menu .port:has-text('Me prévenir') .cloche[aria-pressed=true]")
     page.click(".menu [data-port='443'] .cloche")
     page.wait_for_selector(".menu [data-port='443'] .cloche[aria-pressed=true]")
@@ -470,10 +476,10 @@ def test_delays_on_the_page_and_the_sheet(web):
     with page.expect_response("**/api/alerts/wait"):
         page.locator(".delai-commun select").select_option("10")
     port = ".puce:has-text('SSH (22)')"
-    assert page.locator(f"{port} .delai option").first.inner_text() == "Réglage commun (après 10\u00a0min)"
+    page.locator(f"{port} .delai option:has-text('Réglage commun (après 10\u00a0min)')").wait_for(state="attached")
     assert not page.locator(".puce:has-text('HTTPS (443)') .delai").is_visible()              # pas de cloche, pas d'horloge
     delai(page, "[data-ip='10.0.0.20'] td:first-child", "30")
-    assert page.locator(f"{port} .delai option").first.inner_text() == "Comme la machine (après 30\u00a0min)"
+    page.locator(f"{port} .delai option:has-text('Comme la machine (après 30\u00a0min)')").wait_for(state="attached")
     delai(page, port, "0")
     page.wait_for_selector(f"{port} .delai.propre:has-text('0')")
     delai(page, ".puce:has-text('wol')", "60")
@@ -502,11 +508,11 @@ def test_delays_on_the_page_and_the_sheet(web):
     small = web.page("admin", viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     small.goto(web.url + "#notifications")
     small.wait_for_selector(".delai-commun")
-    assert small.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert small.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
     photo(small, "delai-telephone")
     small.evaluate("openSheet('10.0.0.20')")
     small.wait_for_selector(".fiche .delai")
-    assert small.evaluate("document.querySelector('.fiche').scrollWidth <= innerWidth")
+    assert small.evaluate("document.querySelector('.fiche').scrollWidth <= document.documentElement.clientWidth")
     photo(small, "fiche-telephone")
     guest = web.page("invite")
     guest.goto(web.url + "#reseau")
@@ -515,33 +521,133 @@ def test_delays_on_the_page_and_the_sheet(web):
     assert not guest.locator(".fiche .cloche, .fiche .delai").count()
 
 
-def test_outage_is_hard_to_miss(web, monkeypatch):
+@pytest.fixture
+def maison(web, monkeypatch):
+    """Une machine dont on choisit l'état, et la surveillance qui passe quand on le demande."""
+    class Home:
+        ports, on, sent = {22: "open", 443: "open"}, True, []
+
+        def passes(self):
+            """Un passage de la surveillance, comme chaque minute : rien d'autre ne mesure, et la page n'est pas touchée."""
+            for table in (web.app.ports.results, web.app.presence.hosts):
+                for x in table.values():
+                    x["at"] = 0
+            web.app.watch.step()
+    home = Home()
+    monkeypatch.setattr("homenetwork.ports.probe", lambda ip, port: (home.ports[port], 1.2 if home.ports[port] == "open" else None))
+    monkeypatch.setattr("homenetwork.web.ping_all", lambda ips: {ip: 1.0 for ip in ips} if home.on else {})
+    monkeypatch.setattr("homenetwork.web.neighbours", lambda ips: ({}, set()))
+    web.app.presence.set_interval(0)                                                         # vérification du plan « à la demande » : ce qui est surveillé ne doit pas en dépendre
+    web.app.presence.record(["10.0.0.20"], {"10.0.0.20": 1.0}, 1.0)
+    web.app.ports.set_host("10.0.0.20", [22, 443])
+    w = web.app.watch
+    w.ways, w.on = {"webhook": {}, "ntfy": {"url": "http://y", "topic": "x"}, "mail": {}}, ["ntfy"]
+    w.off = {**w.off, "ntfy": [k for k in watch.KINDS if k not in ("machine", "port")]}        # un service de l'essai et son reverse proxy sont en panne exprès
+    monkeypatch.setattr(w, "post", lambda channel, settings, message: home.sent.append(message["title"]))
+    w.ring("10.0.0.20", 22, True)
+    w.ring("10.0.0.20", 443, True)
+    home.passes()
+    return home
+
+
+def test_everything_changes_with_the_alert(web, maison):
+    """Le défaut signalé : l'alerte arrivait, mais l'état affiché et le bandeau attendaient un passage de présence. Aucune page n'est rechargée ici."""
+    plan, notes, sheet, menu = (web.page("admin") for _ in range(4))
+    plan.goto(web.url + "#reseau")
+    plan.wait_for_selector(".plan .case[data-ip='10.0.0.20'] .point.up")
+    notes.goto(web.url + "#notifications")
+    notes.wait_for_selector(".puce:has-text('HTTPS (443)') .point.up")
+    for page, call in ((sheet, "openSheet('10.0.0.20')"), (menu, "addressMenu(200, 80, '10.0.0.20')")):
+        page.goto(web.url + "#dns")
+        page.wait_for_selector("h1")
+        page.evaluate(call)
+    line = sheet.locator(".fiche li:has-text('HTTPS (443)')")
+    line.locator(".sous:has-text('ouvert depuis')").wait_for()
+    menu.wait_for_selector(".menu [data-port='443'] .resultat:has-text('ouvert, 1.2 ms')")
+    maison.ports[443] = "closed"
+    maison.passes()
+    assert maison.sent == ["Le port 443 (HTTPS) de pc-bureau (10.0.0.20) ne répond plus"]
+    for page in (plan, notes, sheet, menu):
+        page.wait_for_selector(".alerte.panne:has-text('1 panne en cours') >> text=HTTPS (443) de pc-bureau (10.0.0.20), fermé depuis")
+        assert page.title().startswith("(1) ")
+    plan.wait_for_selector(".plan .case.port-ferme[data-ip='10.0.0.20'] .point.up")
+    plan.wait_for_selector("td .panne:has-text('HTTPS (443) fermé')")
+    notes.wait_for_selector(".puce:has-text('HTTPS (443)') .point.ferme")
+    notes.wait_for_selector(".puce:has-text('SSH (22)') .point.up")
+    line.locator(".sous:has-text('La machine est en ligne, mais refuse la connexion')").wait_for()
+    menu.wait_for_selector(".menu [data-port='443'] .resultat:has-text('fermé depuis')")
+    photo(sheet, "panne-fiche")
+    photo(menu, "panne-menu")
+    photo(notes, "panne-notifications")
+    maison.on, maison.ports = False, {22: "silent", 443: "silent"}                           # puis toute la machine s'éteint
+    maison.passes()
+    assert maison.sent[1:] == ["pc-bureau (10.0.0.20) est hors ligne"]
+    plan.wait_for_selector(".alerte.panne:has-text('1 panne en cours') >> text=pc-bureau (10.0.0.20), hors ligne depuis")
+    plan.wait_for_selector(".plan .case.hors-ligne[data-ip='10.0.0.20'] .point.lost")
+    plan.wait_for_selector("td .panne:has-text('hors ligne depuis')")
+    assert not plan.locator(".toast.bon").count()                                            # le port n'est pas « rétabli » : c'est la machine qui manque
+    notes.wait_for_selector("[data-ip='10.0.0.20'] td:first-child .point.lost")
+    sheet.wait_for_selector(".fiche h2 + p:has-text('hors ligne depuis')")
+    maison.on, maison.ports = True, {22: "open", 443: "open"}
+    maison.passes()
+    assert maison.sent[2:] == ["pc-bureau (10.0.0.20) est de nouveau en ligne"]
+    for page in (plan, notes, sheet, menu):
+        page.locator(".alerte.panne").wait_for(state="detached")
+        assert not page.title().startswith("(")
+    plan.locator(".plan .hors-ligne").wait_for(state="detached")
+    line.locator(".sous:has-text('ouvert depuis')").wait_for()
+
+
+def test_coming_back_to_the_tab(web, maison):
+    """On ouvre HomeNetwork parce qu'une alerte vient d'arriver : l'état se relit tout de suite, sans attendre le prochain tour."""
+    page = web.page("admin")
+    page.goto(web.url + "#notifications")
+    page.wait_for_selector(".puce:has-text('HTTPS (443)') .point.up")
+    hide = lambda on: page.evaluate("on => { Object.defineProperty(document, 'hidden', { value: on, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }", on)  # noqa: E731
+    hide(True)
+    maison.ports[443] = "silent"
+    maison.passes()
+    page.wait_for_timeout(3500)
+    assert not page.locator(".alerte.panne").count()                                         # cachée, la page n'interroge plus le serveur
+    with page.expect_response("**/api/presence*", timeout=900):
+        hide(False)
+    page.wait_for_selector(".alerte.panne:has-text('HTTPS (443) de pc-bureau (10.0.0.20), sans réponse depuis')", timeout=900)
+
+
+def test_a_manual_check_wakes_the_watch(web, maison):
+    """Un test à la main voit la panne avant la surveillance : celle-ci la confirme aussitôt, sans attendre la minute suivante."""
+    page = web.page("admin")
+    page.goto(web.url + "#reseau")
+    page.wait_for_selector("h1")
+    page.evaluate("addressMenu(200, 80, '10.0.0.20')")
+    web.app.watch.wake.clear()
+    page.click(".menu [data-port='443'] .tester")
+    page.wait_for_selector(".menu [data-port='443'] .resultat:has-text('ouvert')")
+    assert not web.app.watch.wake.is_set()
+    maison.ports[443] = "closed"
+    page.click(".menu [data-port='443'] .tester")
+    page.wait_for_selector(".menu [data-port='443'] .resultat:has-text('fermé')")
+    page.wait_for_selector(".plan .case.port-ferme[data-ip='10.0.0.20']")                      # la case suit tout de suite ; le bandeau, une fois la panne confirmée
+    assert web.app.watch.wake.is_set() and not page.locator(".alerte.panne").count()
+
+
+def test_outage_is_hard_to_miss(web, maison):
     """Un port surveillé tombe : message, bandeau sur toutes les pages, case rouge sur le plan. Masqué, il revient à la panne suivante."""
-    state = {22: "open", 443: "open"}
-    monkeypatch.setattr("homenetwork.ports.probe", lambda ip, port: (state[port], 1.2 if state[port] == "open" else None))
-    p, n = web.app.ports, web.app.presence
-    n.record(["10.0.0.20"], {"10.0.0.20": 1.0}, 1.0)
-    p.set_host("10.0.0.20", [22, 443])
-    p.check()
     page = web.page("admin")
     page.goto(web.url + "#reseau")
     page.wait_for_selector(".plan .case[data-ip='10.0.0.20']")
     assert not page.locator(".alerte.panne, .plan .port-ferme").count()
-
-    def fall(port):
-        state[port] = "silent"
-        p.check()
-        p.results["10.0.0.20", port]["down"] -= 240
-        page.evaluate("refreshState()")
+    # La légende : trois groupes, qui disent chacun de quoi ils parlent
+    assert [x.split("\n")[0] for x in page.locator(".legende").all_inner_texts()] == ["Case : l'adresse", "Barrette : la machine", "Case rouge : une panne sur ce que vous surveillez"]
     page.evaluate("document.body.style.minHeight = '3000px'; scrollTo(0, 400)")
-    fall(443)
-    page.wait_for_selector(".toast.panne:has-text('HTTPS (443) de pc-bureau (10.0.0.20)')")     # bandeau hors de vue : un message le double
+    maison.ports[443] = "silent"
+    maison.passes()
+    page.wait_for_selector(".toast.panne:has-text('HTTPS (443) de pc-bureau (10.0.0.20) : sans réponse')")      # bandeau hors de vue : un message le double
     page.evaluate("document.body.style.minHeight = ''; scrollTo(0, 0); document.querySelector('.toast').remove()")
-    page.wait_for_selector(".alerte.panne:has-text('1 port surveillé ne répond plus') >> text=depuis 4")
+    web.app.watch.standing["port:10.0.0.20:443"]["since"] -= 240
+    web.app.ports.results["10.0.0.20", 443]["down"] -= 240
+    page.wait_for_selector(".alerte.panne >> text=sans réponse depuis 4")
     page.wait_for_selector(".plan .case.port-ferme[data-ip='10.0.0.20']:not(.vue)")
-    page.evaluate("current.refresh()")
-    page.wait_for_selector("td .panne:has-text('ne répond plus : HTTPS (443)')")
-    assert page.title().startswith("(1) ")
     photo(page, "panne-plan")
     page.evaluate("document.documentElement.dataset.theme = 'light'")
     photo(page, "panne-plan-clair")
@@ -554,31 +660,56 @@ def test_outage_is_hard_to_miss(web, monkeypatch):
     page.click(".alerte.panne >> text=Masquer")
     page.locator(".alerte.panne").wait_for(state="detached")
     page.wait_for_selector(".plan .case.port-ferme.vue")                                       # toujours rouge, mais ne bat plus
-    fall(22)                                                                                   # une autre panne se voit de nouveau
-    page.wait_for_selector(".alerte.panne:has-text('SSH (22)')")
+    maison.ports[22] = "silent"                                                                # une autre panne se voit de nouveau
+    maison.passes()
+    page.wait_for_selector(".alerte.panne:has-text('1 panne en cours'):has-text('SSH (22)')")
     assert "443" not in page.locator(".alerte.panne").inner_text()
-    state.update({22: "open", 443: "open"})
-    p.check()
-    page.evaluate("refreshState()")
-    page.wait_for_selector(".toast.bon")
+    maison.ports = {22: "open", 443: "open"}
+    maison.passes()
+    page.wait_for_selector(".toast.bon:has-text('HTTPS (443) de pc-bureau (10.0.0.20) répond de nouveau')")
     page.locator(".alerte.panne").wait_for(state="detached")
-    page.evaluate("current.points()")
     page.locator(".plan .port-ferme").wait_for(state="detached")
-    fall(443)
+    maison.ports[443] = "closed"
+    maison.passes()
     page.wait_for_selector(".alerte.panne:has-text('HTTPS (443)')")                            # masquée la dernière fois, pas celle-ci
-    with n.lock:
-        n.hosts["10.0.0.20"] = {**n.hosts["10.0.0.20"], "up": False, "since": time.time() - 700}
-    state[22] = "silent"
-    p.check()
-    page.evaluate("refreshState(), current.points()")
-    page.wait_for_selector(".alerte.panne:has-text('1 machine surveillée ne répond plus')")
-    page.wait_for_selector(".plan .case.muette")
+    page.evaluate("savePorts('10.0.0.20', [22])")                                              # ne plus surveiller ce port n'est pas le rétablir
+    page.locator(".alerte.panne").wait_for(state="detached")
+    page.wait_for_function("() => !document.querySelector('.toast.bon')")
+    web.app.ports.set_host("10.0.0.20", [22, 443])
+    maison.on, maison.ports = False, {22: "silent", 443: "silent"}
+    maison.passes()
     small = web.page("invite", viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     small.goto(web.url + "#reseau")
-    small.wait_for_selector(".alerte.panne")
-    small.wait_for_selector(".plan .case.muette")
-    assert small.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    small.wait_for_selector(".alerte.panne:has-text('hors ligne')")
+    small.wait_for_selector(".plan .case.hors-ligne")
     photo(small, "panne-telephone")
+    assert small.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), small.evaluate("[...document.querySelectorAll('main *, #pannes *')].filter((x) => x.getBoundingClientRect().right > document.documentElement.clientWidth).map((x) => x.tagName + '.' + x.className).slice(0, 12)")
+
+
+def test_the_banner_shows_what_is_announced(web, maison, monkeypatch):
+    """Services, reverse proxy, mesures : ce qui part en alerte et dure encore est aussi à l'écran. Ce qu'on a coupé n'y est pas."""
+    w = web.app.watch
+    w.off = {**w.off, "ntfy": ["dnsmasq"]}                                                     # il n'y a pas de dnsmasq dans cet essai
+    maison.passes()
+    page = web.page("admin")
+    page.goto(web.url + "#reseau")
+    page.wait_for_selector(".alerte.panne:has-text('wol, en panne depuis')")                   # le service de l'essai qui n'écoute pas
+    page.goto(web.url + "#accueil")
+    page.wait_for_selector(".tuile")
+    assert "wol" not in "".join(page.locator(".alerte.panne").all_inner_texts())             # sa tuile le dit déjà
+    page.goto(web.url + "#dns")
+    page.wait_for_selector(".alerte.panne:has-text('wol, en panne depuis')")
+    web.app.dashboard.silence("wol.maison.lan", True)
+    monkeypatch.setattr("homenetwork.web.H.disk", lambda paths, bad: (False, 0, "93 % utilisés, 0.8 Go libres"))
+    maison.passes()
+    page.wait_for_selector(".alerte.jaune:has-text('Disque presque plein : 93 % utilisés, 0.8 Go libres.')")
+    page.locator(".alerte.panne").wait_for(state="detached")
+    photo(page, "bandeaux")
+    page.click(".alerte.jaune >> text=Masquer")
+    page.locator(".alerte.jaune").wait_for(state="detached")
+    w.on, maison.ports[22] = [], "closed"                                                     # plus personne à prévenir : restent les ports et les machines, choisis à la main
+    maison.passes()
+    page.wait_for_selector(".alerte.panne:has-text('1 panne en cours'):has-text('SSH (22)')")
 
 
 def test_export_then_import(web, monkeypatch):
@@ -869,7 +1000,7 @@ HOLDS = """() => { const bad = [], r = (x) => x.getBoundingClientRect(), hit = (
     const h = r(home), q = r(a); if (q.right > h.right + 1 || home !== grid && !home.querySelector('.deborde') && q.bottom > h.bottom + 1) bad.push(['sort de', home.tileId, a.tileId]); });
   for (const t of grid.querySelectorAll('.tuile')) for (const x of t.querySelectorAll('strong, .sous, .icone, .horloge > *')) if (r(x).bottom > r(t).bottom + 1 || r(x).right > r(t).right + 1) bad.push(['coupé', t.tileId, x.className]);
   for (const x of grid.querySelectorAll('.sous')) if (x.textContent.endsWith('.lan') && r(x).width > 150 && x.scrollHeight > x.clientHeight + 2) bad.push(['abrégé', x.textContent]);
-  if (document.documentElement.scrollWidth > innerWidth) bad.push(['déborde de la page']);
+  if (document.documentElement.scrollWidth > document.documentElement.clientWidth) bad.push(['déborde de la page']);
   return bad; }"""
 
 
@@ -1082,7 +1213,8 @@ def test_what_a_tile_says(web):
     page = web.page("admin")
     page.wait_for_selector(".tuile")
     both = lambda: {" / ".join(t.locator(".nom > *").all_inner_texts()) for t in page.locator(".tuile").all()}  # noqa: E731
-    assert both() == {"nas / nas.maison.lan", "photo / photo.maison.lan", "wol / Rien n'écoute sur le port 9"}
+    down = "La machine est en ligne, mais rien n'écoute sur le port 9"
+    assert both() == {"nas / nas.maison.lan", "photo / photo.maison.lan", "wol / " + down}
     personnaliser(page)
     page.locator(".tuile:has-text('photo') .modifier").click()
     assert not champ(page, "Nom du produit").is_visible()
@@ -1093,14 +1225,14 @@ def test_what_a_tile_says(web):
     photo(page, "texte-tuile")
     valider(page)
     page.wait_for_selector("dialog", state="detached")
-    assert both() == {"nas / nas.maison.lan", "photo / Immich", "wol / Rien n'écoute sur le port 9"}
+    assert both() == {"nas / nas.maison.lan", "photo / Immich", "wol / " + down}
     page.click(".rangement >> text=Disposition")
     champ(page, "Sous le titre", "select").select_option(value="none")
     champ(page, "Titre", "select").select_option(value="fqdn")
     photo(page, "texte-toutes")
     valider(page)
     page.wait_for_selector("dialog", state="detached")
-    assert both() == {"nas.maison.lan", "photo.maison.lan / Immich", "wol.maison.lan / Rien n'écoute sur le port 9"}        # une panne se dit toujours
+    assert both() == {"nas.maison.lan", "photo.maison.lan / Immich", "wol.maison.lan / " + down}        # une panne se dit toujours
     page.locator(".tuile:has-text('nas') .modifier").click()
     champ(page, "Titre de la tuile", "select").select_option(value="text")
     valider(page)
@@ -1113,7 +1245,7 @@ def test_what_a_tile_says(web):
     page.click(".rangement >> text=Terminé")
     page.reload()
     page.wait_for_selector(".tuile")
-    assert both() == {"nas / Au grenier", "photo.maison.lan / Immich", "wol.maison.lan / Rien n'écoute sur le port 9"}
+    assert both() == {"nas / Au grenier", "photo.maison.lan / Immich", "wol.maison.lan / " + down}
     guest = web.page()
     guest.wait_for_selector(".tuile:has-text('Au grenier')")
     assert '"look"' not in guest.evaluate("fetch('/api/dashboard').then(r => r.text())")
@@ -1283,7 +1415,7 @@ def test_choose_the_addresses(web):
     a, b, grid = cells.nth(0).bounding_box(), cells.nth(32).bounding_box(), page.locator(".plan").bounding_box()
     assert cells.nth(0).inner_text() == "1" and a["x"] - grid["x"] == a["y"] - grid["y"] < a["width"] and b["x"] == a["x"] and cells.nth(32).inner_text() == "33"
     page.click("#admin")
-    page.click(".menu >> text=Adresses surveillées")
+    page.click(".menu >> text=Adresses du plan")
     row = page.locator("dialog .ligne input")
     row.first.wait_for()
     assert [x.input_value() for x in row.all()] == ["10.0.0.1", "10.0.0.254"]            # tout le réseau, pas la plage DHCP
@@ -1318,9 +1450,9 @@ def test_under_the_map(web, monkeypatch):
     page.wait_for_selector(".plan")
     box = lambda s, i=0: page.locator(s).nth(i).bounding_box()  # noqa: E731
     plan, first, last = box(".plan"), box(".plan .case"), box(".plan .case", 31)
-    keys = [box(".legende", i) for i in range(2)]
+    keys = [box(".legende", i) for i in range(3)]
     assert page.locator("main h1").bounding_box()["height"] <= 1 and not page.locator("main >> text=baux en cours,").count()
-    assert keys[0]["y"] > plan["y"] + plan["height"] and keys[1]["y"] > keys[0]["y"] and abs(keys[0]["x"] - first["x"]) < 1 and keys[0]["x"] == keys[1]["x"]
+    assert keys[0]["y"] > plan["y"] + plan["height"] and keys[2]["y"] > keys[1]["y"] > keys[0]["y"] and abs(keys[0]["x"] - first["x"]) < 1 and keys[0]["x"] == keys[1]["x"] == keys[2]["x"]
     choice, arrow = box(".presence select"), box(".presence button")
     assert abs(choice["y"] + choice["height"] / 2 - arrow["y"] - arrow["height"] / 2) < 1 and abs(arrow["x"] + arrow["width"] - last["x"] - last["width"]) < 1 and choice["y"] > plan["y"] + plan["height"]
     button = page.locator("[aria-label='Vérifier maintenant']")
@@ -1366,7 +1498,7 @@ def test_hint_at_the_cursor(web):
     page.wait_for_timeout(200)
     x, y = on("10.0.0.20")
     hint.wait_for()
-    assert "10.0.0.20" in hint.inner_text() and "pc-bureau" in hint.inner_text() and "bail fixe" in hint.inner_text() and "répond au ping" in hint.inner_text()
+    assert "10.0.0.20" in hint.inner_text() and "pc-bureau" in hint.inner_text() and "bail fixe" in hint.inner_text() and "en ligne, répond en 1 ms" in hint.inner_text()
     b = hint.bounding_box()
     assert 0 < b["x"] - x < 30 and 0 < b["y"] - y < 40
     assert page.locator(".plan .point[title]").count() == 0                                  # pas une seconde bulle, celle du navigateur
@@ -1549,8 +1681,8 @@ def test_a_page_left_early_stops(web, monkeypatch):
     page.wait_for_selector("h1:has-text('Comptes')")
     page.wait_for_timeout(1500)
     seen.clear()
-    page.wait_for_timeout(6000)                                                              # la présence se relit toutes les 3 s, le journal toutes les 5 s
-    assert not {x for x in seen if x != "/api/state"} and page.locator(".bulle").count() == 0
+    page.wait_for_timeout(6000)                                                              # le réseau se relit toutes les 15 s, le journal toutes les 5 s ; les pannes, partout, toutes les 3 s
+    assert {x for x in seen} <= {"/api/state", "/api/presence"} and seen.count("/api/presence") <= 3 and page.locator(".bulle").count() == 0
 
 
 def test_admin_and_account_menus(web):
@@ -1559,7 +1691,7 @@ def test_admin_and_account_menus(web):
     assert page.locator(".bandeau nav a").all_inner_texts() == ["Réseau"]
     page.click("#admin")
     assert page.locator(".menu a").all_inner_texts() == ["DNS", "Proxy", "Réglages", "Fichiers", "Service", "Notifications", "Connexions", "Historique", "Comptes", "Configuration guidée"]
-    assert page.locator(".menu button").all_inner_texts() == ["Adresses surveillées", "Listes de ports", "Personnaliser l'accueil", "Désactiver l'accueil", "À propos"]
+    assert page.locator(".menu button").all_inner_texts() == ["Adresses du plan", "Listes de ports", "Personnaliser l'accueil", "Désactiver l'accueil", "À propos"]
     photo(page, "menu-admin")
     page.click("#admin")                                                                   # un second clic referme
     assert page.locator(".menu").count() == 0
@@ -1598,6 +1730,63 @@ def test_admin_and_account_menus(web):
     reader.wait_for_selector("#moi:has-text('Invité')")
 
 
+def test_a_page_stays_open_when_its_session_is_renewed(web, monkeypatch):
+    """Un nouveau mot de passe ferme les sessions et rouvre celle-ci. Ce que la page demande juste à ce moment part avec l'ancienne : elle ne se croit pas déconnectée."""
+    import time as clock
+    page, tab, refused, end = web.page("admin"), web.page("admin"), [], web.app.sessions.end_others
+
+    def slow(*a):
+        clock.sleep(.5)
+        end(*a)
+    monkeypatch.setattr(web.app.sessions, "end_others", slow)
+    page.goto(web.url + "#reseau")
+    page.wait_for_selector(".plan")
+    page.on("response", lambda r: refused.append(r.url) if r.status == 401 else None)
+    page.click("#moi")
+    page.click(".menu >> text=Changer mon mot de passe")
+    champ(page, "Mot de passe actuel").fill("motdepasse-essai")
+    champ(page, "Nouveau mot de passe").fill("nouveausecret")
+    champ(page, "Encore une fois").fill("nouveausecret")
+    page.evaluate("() => { window.essai = setInterval(() => document.dispatchEvent(new Event('visibilitychange')), 50); }")
+    valider(page)
+    page.wait_for_selector("text=Mot de passe changé")
+    page.evaluate("clearInterval(window.essai)")
+    page.wait_for_timeout(1500)
+    assert refused and page.locator(".bandeau nav").count() and not page.locator("input[name=user]").count()
+    page.reload()                                                                          # le nouveau cookie n'a pas été remplacé par l'ancien, rendu par une réponse en retard
+    page.wait_for_selector(".bandeau nav")
+    tab.reload()                                                                           # l'autre navigateur, lui, est bien déconnecté
+    tab.wait_for_selector("text=Se connecter")
+    assert not tab.locator(".bandeau nav").count()
+
+
+def test_home_page_shows_that_the_session_is_over(web):
+    page = web.page("admin")
+    page.wait_for_selector(".tuile")
+    web.app.sessions.end_others(None, "admin")                                             # douze heures ont passé, onglet caché
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_selector(".bandeau >> text=Se connecter")                                # plus de menus qui ne mènent nulle part
+    assert not page.locator("#moi, .bandeau nav").count() and page.locator(".tuile").count() == 3
+
+
+def test_dns_page_shows_every_kind_of_record(web):
+    """Un seul enregistrement sans adresse IPv4 (TXT, MX, alias vers l'extérieur…) et la page entière laissait place à une erreur."""
+    lines = {"txt-record=essai.maison.lan,\"bonjour\"": "essai", "mx-host=maison.lan,nas.maison.lan,10": "maison.lan", "srv-host=_x._tcp.maison.lan,nas.maison.lan,80": "_x._tcp", "cname=blog.maison.lan,ailleurs.example.org": "blog",
+             "address=/pub.example.org/10.0.0.50": "pub.example.org", "address=/rien.example.org/": "rien.example.org", "host-record=v6.maison.lan,fd00::5": "v6", "host-record=tv.maison.lan,10.0.0.41": "tv"}
+    conf = web.tmp / "c"
+    conf.write_text(conf.read_text() + "\n".join(lines) + "\n")
+    page = web.page("admin")
+    page.goto(web.url + "#dns")
+    page.wait_for_selector("main h1")
+    shown = page.locator("main tbody tr td:first-child").all_inner_texts()
+    assert page.locator("main .erreur:visible").count() == 0 and [x for x in lines.values() if not any(x in name for name in shown)] == []
+    page.locator("main tbody tr:has-text('10.0.0.41')").first.click(button="right")           # une adresse : son menu
+    page.wait_for_selector(".menu")
+    page.keyboard.press("Escape")
+    page.locator("main tbody tr:has-text('essai')").first.click(button="right")               # pas d'adresse : rien à proposer
+    assert page.locator(".menu").count() == 0
+
+
 def test_ports_from_the_right_click(web, monkeypatch):
     state = {22: "open", 80: "closed", 443: "silent", 8006: "open"}
     monkeypatch.setattr("homenetwork.ports.probe", lambda ip, port: (state.get(port, "closed"), 1.2 if state.get(port) == "open" else None))
@@ -1623,7 +1812,7 @@ def test_ports_from_the_right_click(web, monkeypatch):
     brick.click(button="right")
     rows = page.locator(".menu .port[data-port]")
     rows.first.wait_for()
-    assert [" ".join(t.split()) for t in rows.all_inner_texts()][:2] == ["SSH 22 ouvert, 1.2 ms ×", "HTTP 80 fermé ×"]
+    assert [" ".join(t.split()) for t in rows.all_inner_texts()][:2] == ["SSH 22 ouvert, 1.2 ms ×", "HTTP 80 fermé depuis moins d'une minute ×"]
     assert page.locator(".menu > :last-child .port, .menu > .port:last-child").count() == 1            # tout en bas du menu
     assert rows.nth(0).locator(".point.up").count() == 1 and rows.nth(1).locator(".point.ferme").count() == 1
     photo(page, "menu-ports")
@@ -1841,7 +2030,7 @@ def test_double_authentication(web, monkeypatch):
     small.click("#moi")
     small.click(".menu >> text=Double authentification")
     small.wait_for_selector("text=Ouvrir dans l'application")
-    assert small.evaluate("document.documentElement.scrollWidth <= innerWidth") and small.locator(".tactile a").get_attribute("href").startswith("otpauth://totp/")
+    assert small.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth") and small.locator(".tactile a").get_attribute("href").startswith("otpauth://totp/")
     photo(small, "otp-telephone")
 
 
@@ -1929,8 +2118,8 @@ def test_guided_setup_advanced_and_skipping_it(neuf):
     page.wait_for_function("() => document.querySelectorAll('.avancee li').length === 6")
     page.click("text=Passer au mode avancé")
     page.wait_for_function("() => document.querySelectorAll('.avancee li').length === 9")
-    page.click(".avancee >> text=Surveillance")
-    etape(page, "Surveillance")
+    page.click(".avancee >> text=Plan du réseau")
+    etape(page, "Plan du réseau")
     page.click("text=Continuer")
     etape(page, "Reverse proxy")
     assert web.app.presence.scope
@@ -1962,7 +2151,7 @@ def test_guided_setup_advanced_and_skipping_it(neuf):
     for step in ("ecoute", "noms", "dhcp", "surveillance", "proxy", "accueil", "alertes", "compte", "fin"):
         small.goto(web.url + "#assistant/" + step)
         small.wait_for_selector(".guide form h1")
-        assert small.evaluate("document.documentElement.scrollWidth <= innerWidth"), step
+        assert small.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), step
 
 
 def test_language_and_colours(neuf):
@@ -2021,7 +2210,7 @@ def test_every_language_fits(web):
                 page.goto(web.url + "#" + name)
                 page.wait_for_selector("main h1, main h2, .tuile")
                 page.wait_for_timeout(80)
-                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (lang, name, page.viewport_size)
+                assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), (lang, name, page.viewport_size)
 
 
 def test_every_theme_is_readable(web):
@@ -2083,6 +2272,6 @@ def test_update_channel(web, monkeypatch):
     small = web.page("admin", viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     small.goto(web.url + "#service")
     small.locator(".maj .choix").wait_for()
-    assert small.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert small.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
     small.locator(".maj .choix").scroll_into_view_if_needed()
     photo(small, "canal-telephone")

@@ -25,7 +25,7 @@ from email.utils import formataddr, formatdate, make_msgid
 
 from . import VERSION
 from .conf import ConfError
-from .lang import T
+from .lang import T, reason
 
 WAIT = 15
 SECURITY = {"tls": 465, "starttls": 587, "none": 25}          # et le port habituel
@@ -53,7 +53,7 @@ def request(url: str, ip: str = "", data: bytes | None = None, timeout: float = 
             "User-Agent": f"HomeNetwork/{VERSION}", "Accept": "*/*", "Connection": "close",
             **({"Content-Type": "application/json"} if data is not None else {}), **(headers or {})})
         res = conn.getresponse()
-        return res.status, res.read(2000) if data is not None else b""
+        return res.status, res.read(65536) if data is not None else b""       # ntfy répète tout le message dans sa réponse
     finally:
         conn.close()
 
@@ -66,7 +66,7 @@ def _post(url: str, ip: str, data: dict, headers: dict | None = None) -> tuple[i
     except ssl.SSLCertVerificationError:
         raise ConfError(T("Le certificat de {0} n'est pas reconnu. Utilisez l'adresse directe du service, en http.", host)) from None
     except (OSError, http.client.HTTPException) as e:
-        raise ConfError(T("{0} est injoignable ({1}).", host, getattr(e, 'strerror', None) or e or type(e).__name__)) from None
+        raise ConfError(T("{0} est injoignable ({1}).", host, reason(e))) from None
 
 
 def _answer(host: str, status: int) -> None:
@@ -335,7 +335,7 @@ class Mail:
         except socket.gaierror:
             raise ConfError(T("Le nom {0} ne mène à aucune adresse.", host)) from None
         except (OSError, smtplib.SMTPException) as e:
-            raise ConfError(T("{0} est injoignable ({1}).", where, getattr(e, 'strerror', None) or e or type(e).__name__)) from None
+            raise ConfError(T("{0} est injoignable ({1}).", where, reason(e))) from None
         finally:
             smtp.close()
             if sock:

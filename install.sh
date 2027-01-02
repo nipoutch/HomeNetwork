@@ -51,13 +51,17 @@ backup=/var/lib/homenetwork/configuration-origine.tar.gz
 if [ ! -e "$backup" ]; then
   files=()
   for f in etc/dnsmasq.conf etc/dnsmasq.d etc/hosts etc/default/dnsmasq; do [ -e "/$f" ] && files+=("$f"); done
-  tar -C / -czf "$backup" "${files[@]}"
-  chmod 600 "$backup"
+  tar -C / -czf "$backup.new" "${files[@]}" || { rm -f "$backup.new"; die "the safety copy could not be written (is the disk full?). Nothing has changed."; }
+  chmod 600 "$backup.new"
+  mv "$backup.new" "$backup"
 fi
 
+# The new code is complete before the old one goes: a full disk leaves the interface as it was.
 install -d /opt/homenetwork
+rm -rf /opt/homenetwork/homenetwork.new
+cp -r homenetwork /opt/homenetwork/homenetwork.new || { rm -rf /opt/homenetwork/homenetwork.new; die "the copy failed (is the disk full?). Nothing has changed."; }
 rm -rf /opt/homenetwork/homenetwork
-cp -r homenetwork /opt/homenetwork/
+mv /opt/homenetwork/homenetwork.new /opt/homenetwork/homenetwork
 find /opt/homenetwork -name __pycache__ -prune -exec rm -rf {} +
 install -m 644 homenetwork/systemd.service /etc/systemd/system/homenetwork.service
 cat > /usr/local/sbin/homenetwork <<'X'

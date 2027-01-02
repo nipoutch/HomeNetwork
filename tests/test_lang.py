@@ -58,6 +58,17 @@ def test_every_text_is_translated(name):
         assert langues.problems(name, json.load(f), langues.used()) == []
 
 
+def test_nothing_is_left_in_french(tmp_path, monkeypatch):
+    """« {0} jours » et « ou » ont longtemps été écrits tels quels, dans toutes les langues."""
+    assert langues.forgotten() == []
+    (tmp_path / "static").mkdir()
+    for js in ("lang", "app", "terminal", "theme"):
+        (tmp_path / "static" / f"{js}.js").write_text('h("p", {}, _("bon"), a.join(" ou "), `${n} jours`, "jamais traduit, hélas", ".plan .case", "sous petit");\n' if js == "app" else "", encoding="utf-8")
+    (tmp_path / "x.py").write_text('several(n, T("{0} jour"), "{0} jours")\n')
+    monkeypatch.setattr(langues, "ROOT", str(tmp_path))
+    assert [x.split(" : ")[1].removesuffix(" n'est pas dans _()") for x in langues.forgotten()] == ["«  ou  »", "«  jours »", "« jamais traduit, hélas »", "'{0} jours' n'est pas dans T()"]
+
+
 def test_the_same_languages_everywhere():
     with open(os.path.join(ROOT, "homenetwork", "static", "lang.js"), encoding="utf-8") as f:
         shown = dict(re.findall(r'(\w\w): "(\w+)"', re.search(r"const LANGS = \{(.*?)\}", f.read())[1]))
@@ -142,10 +153,10 @@ def test_zero_one_many():
 
 def test_what_was_said_in_the_background_follows_the_reader():
     """La raison d'une panne est trouvée sans personne devant l'écran, donc dans la langue du serveur."""
-    said = lang.later("la machine répond, mais {0}", lang.later("rien n'écoute sur le port {0}", 81))
-    assert said == "la machine répond, mais rien n'écoute sur le port 81"
+    said = lang.later("la machine est en ligne, mais {0}", lang.later("rien n'écoute sur le port {0}", 81))
+    assert said == "la machine est en ligne, mais rien n'écoute sur le port 81"
     lang.use("en")
-    assert lang.again(said) == "the machine responds, but nothing is listening on port 81" and lang.again("tel quel") == "tel quel"
+    assert lang.again(said) == "the machine is online, but nothing is listening on port 81" and lang.again("tel quel") == "tel quel"
     lang.use("")
 
 
@@ -181,3 +192,19 @@ def test_the_ssh_script_stays_valid(name, tmp_path):
     assert bare(text) == bare(source)
     got = subprocess.run(["sh", str(tmp_path / "s.sh"), "A B"], capture_output=True, text=True, env={**os.environ, "HOME": str(tmp_path)})
     assert got.returncode and (name == "fr") == got.stderr.startswith("Erreur :"), got
+
+
+def test_system_errors_are_translated():
+    """« No space left on device » arrivait tel quel à l'écran, dans toutes les langues."""
+    full, missing = OSError(28, "No space left on device"), FileNotFoundError(2, "No such file or directory", "/etc/absent")
+    try:
+        lang.use("fr")
+        assert lang.reason(full) == "le disque est plein" and lang.reason(missing) == "/etc/absent : il n'existe pas"
+        assert lang.reason(OSError(28, "No space left on device", "/var/lib/homenetwork/.homenetwork-x1")) == "le disque est plein"
+        assert lang.reason(TimeoutError("timed out")) == "pas de réponse" and lang.reason(ConnectionRefusedError(111, "Connection refused")) == "connexion refusée"
+        assert lang.reason(OSError(95, "Operation not supported")) == "Operation not supported" and lang.reason(ValueError("x")) == "x" and lang.reason(KeyboardInterrupt()) == "KeyboardInterrupt"
+        said = lang.later("{0} est hors ligne : {1}.", "nas", lang.reason(full))
+        lang.use("en")
+        assert lang.again(said) == "nas is offline: the disk is full."
+    finally:
+        lang.use("")

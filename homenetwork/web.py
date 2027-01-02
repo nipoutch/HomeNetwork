@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import io
 import ipaddress
@@ -14,6 +15,7 @@ import threading
 import time
 import urllib.parse
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from flask import Flask, Request, g, jsonify, request, send_from_directory, session
@@ -24,19 +26,19 @@ from werkzeug.http import parse_cookie
 from . import VERSION, conf as C, credits, devices as D, diagnostic, dnsquery, health as H, otp, qr, services as S, setup as G
 from .address import Address, cards, links
 from .backup import LIMIT, Imports, export
-from .dashboard import BASE, Dashboard
+from .dashboard import BASE, Dashboard, host_of
 from .npm import Expired, NeedCode, Npm, Proxies, clean_url
 from .package import Package
-from .ports import KNOWN, Ports, probe
+from .ports import KNOWN, Ports
 from .presence import MOST, Presence, neighbours, ping_all
-from .security import SLEEP, STRANGER, USUAL, Gate, Sessions, printable
+from .security import LIFE, STRANGER, USUAL, Gate, Sessions, printable
 from .shell import Shells
 from .store import CONFIG, NAME, ConfError, Store
 from .system import run
 from .update import Updater, read_json
 from .users import Users
 from .watch import Watch, look, touch
-from .lang import T, again, fill, later, log, several, use
+from .lang import T, again, fill, later, log, reason, several, use
 from .look import Look, valid
 
 # Seules écritures permises au rôle « lecture ».
@@ -82,7 +84,7 @@ class Cookies(SecureCookieSessionInterface):
         """Contenu du cookie de session d'après l'en-tête brut, avant que la requête n'existe pour Flask."""
         jar = parse_cookie(cookie)
         try:
-            return dict(self.get_signing_serializer(app).loads(jar.get(NAME) or "", max_age=SLEEP))
+            return dict(self.get_signing_serializer(app).loads(jar.get(NAME) or "", max_age=LIFE))
         except (BadSignature, ValueError, TypeError):
             return {}
 
@@ -124,8 +126,9 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.secret_key = _secret(os.path.join(s["state_dir"], "secret"))
     app.session_interface = Cookies()
-    app.config.update(SESSION_COOKIE_NAME=NAME, SESSION_COOKIE_HTTPONLY=True,
-                      SESSION_COOKIE_SAMESITE="Strict", PERMANENT_SESSION_LIFETIME=timedelta(seconds=SLEEP))
+    # Le cookie part une fois, à la connexion : c'est Sessions qui ferme une session inactive. Renvoyé à chaque réponse, celui d'une réponse en retard remplacerait le nouveau.
+    app.config.update(SESSION_COOKIE_NAME=NAME, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
+                      PERMANENT_SESSION_LIFETIME=timedelta(seconds=LIFE), SESSION_REFRESH_EACH_REQUEST=False)
     app.request_class = Req
     app.store = store
     server_address = app.address = Address(store)
@@ -134,7 +137,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
     users = app.users = Users(os.path.join(s["state_dir"], "users.json"), legacy)
     presence = app.presence = Presence(store)
     ports = app.ports = Ports(s["state_dir"])
-    presence.after = ports.check
+    presence.after = lambda: recheck() if presence.interval < 60 else watch.glance()      # à une minute ou plus, la surveillance teste déjà les ports plus souvent
     updater = app.updater = Updater(s)
     proxies = app.proxies = Proxies(os.path.join(s["state_dir"], "proxies.json"), s["reverse_name"])
     dashboard = app.dashboard = Dashboard(s["state_dir"])
@@ -297,7 +300,9 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
 
     @app.errorhandler(OSError)
     def os_error(e):
-        return jsonify(error=T("Accès impossible à {0} : {1}", e.filename or T("un fichier"), e.strerror or e)), 500
+        if e.errno in (errno.ENOSPC, errno.EDQUOT):
+            return jsonify(error=T("Le disque de ce serveur est plein : rien n'a été enregistré. Libérez de la place, puis recommencez.")), 507
+        return jsonify(error=T("Accès impossible : {0}.", reason(e))), 500
 
     @app.errorhandler(500)
     def crash(e):
@@ -455,6 +460,11 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         data = request.get_json(silent=True)
         return data if isinstance(data, dict) else {}
 
+    def sent(key: str, kind: type = str) -> list:
+        """La liste envoyée sous ce nom. Ce qui n'a pas la forme attendue est écarté."""
+        found = body().get(key)
+        return [x for x in found if isinstance(x, kind)] if isinstance(found, list) else []
+
     # -- page et fichiers statiques -----------------------------------------
 
     def page(name: str) -> str:
@@ -481,7 +491,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         found = server_address.status()
         if found and "old" in found:
             found["proxied"] = sorted({d for p in proxies.items for x in p.hosts or [] if x["host"] == found["old"] for d in x["domains"]})
-            found["tiles"] = sorted(t["title"] for t in dashboard.custom.values() if t.get("own") and not t.get("clock") and urllib.parse.urlsplit(t["url"]).hostname == found["old"])
+            found["tiles"] = sorted(t["title"] for t in dashboard.custom.values() if t.get("own") and not t.get("clock") and host_of(t["url"]) == found["old"])
             found["keys"] = bool(shells.keys)
         return found
 
@@ -490,19 +500,13 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         found = package.available()
         return {"version": found["version"], "security": found["security"]} if found else None
 
-    def broken() -> list[dict]:
-        """Pour le bandeau : pannes d'au moins trente secondes, pour qu'un service qui redémarre ne le fasse pas clignoter."""
-        found = faults(30)
-        rows = dns_rows(store.config(live=True))[0] if found else []
-        return [{"ip": ip, "port": port, "service": name, "name": machine_name(ip, rows), "for": time.time() - since} for ip, port, name, since in found]
-
     @app.route("/api/state")
     def state():
         admin = g.user["role"] == "admin"
         if admin:
             updater.check_daily()
         return jsonify(user={k: g.user[k] for k in ("name", "label", "role", "lang", "color")}, look={"lang": style.lang, "color": style.color}, home=dashboard.enabled, update=updater.available() if admin else "", package=newer() if admin else None, host=hostname, version=VERSION, repo=s["repo"], dnsmasq=package.version, service=store.status(),
-                       newcomers=presence.book.newcomers(), faults=broken(), address=moved(), setup=guide.status() if admin else "",
+                       newcomers=presence.book.newcomers(), address=moved(), setup=guide.status() if admin else "",
                        pending={"labels": store.labels, "files": sorted(store.pending), "conflicts": store.conflicts()})
 
     @app.route("/api/credits")
@@ -783,12 +787,12 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
 
     @app.route("/api/devices/known", methods=["POST"])
     def devices_known():
-        return jsonify(count=presence.book.acknowledge([str(m) for m in body().get("macs", [])], time.time()))
+        return jsonify(count=presence.book.acknowledge(sent("macs"), time.time()))
 
     @app.route("/api/devices/forget", methods=["POST"])
     def devices_forget():
         """Oublie des appareils repartis."""
-        macs = [D.norm_mac(str(m)) for m in body().get("macs") or []][:50]
+        macs = [D.norm_mac(m) for m in sent("macs")][:50]
         if any(m in macs for x in presence.hosts.values() if x["up"] for m in x["macs"]):
             raise ConfError(T("Cette machine répond encore : elle reviendrait au prochain passage."))
         return jsonify(count=presence.book.forget("", macs, declared(), time.time()))
@@ -797,26 +801,82 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         """Cartes réseau que dnsmasq connaît : elles gardent leur place dans le carnet, on n'oublie que leur adresse."""
         return {D.norm_mac(m) for r in C.reservations(store.config(live=True)) for m in r["macs"]} | {D.norm_mac(le["mac"]) for le in store.leases() if le["mac"]}
 
-    def seen_now() -> dict:
-        """Présence des machines, et état de leurs ports surveillés."""
-        return {**presence.status(), "ports": ports.status(), "faults": {ip: "port" if port else "machine" for ip, port, *_ in faults()}}
+    def seen_now(only=None) -> dict:
+        """Tout ce que l'interface montre d'un état : machines, ports surveillés, pannes. « only » : pour ces adresses seulement, les pannes restant toutes.
 
-    def faults(least: float = 0) -> list[tuple[str, int, str, float]]:
-        """Ce qui est surveillé et ne répond plus depuis au moins « least » secondes : (adresse, port ou 0 pour la machine, nom du port, depuis quand).
-
-        Une machine muette parle pour ses ports. Un seul port ouvert prouve qu'elle est là, même si elle ignore le ping.
+        Le bandeau, le plan, la fiche, le menu et la page Notifications se dessinent d'après cette seule réponse. Ils ne peuvent donc pas se contredire.
         """
-        now, tested, out = time.time(), ports.status(), []
-        for ip in sorted({*tested, *(ip for ip, x in watch.bells.items() if x["machine"])}, key=lambda ip: int(ipaddress.IPv4Address(ip))):
-            host, rows = presence.hosts.get(ip), tested.get(ip, [])
-            if not host:                           # hors des adresses affichées sur le plan : seule la cloche la surveille
-                x = watch.state.get("machine:" + ip)
-                host = x and {"up": x["ok"] is not False, "since": x["since"]}
-            if host and not host["up"] and not any(p["state"] == "open" for p in rows):
-                out.append((ip, 0, "", host["since"]))
-            else:
-                out += [(ip, p["port"], p["name"], p["down"]) for p in rows if p["down"]]
-        return [x for x in out if now - x[3] >= least]
+        now, tested = presence.status(), ports.status()
+        faults = {ip: what for ip in followed() if (what := failing(ip))}
+        if only is not None:
+            now["hosts"], tested = ({ip: x for ip, x in table.items() if ip in only} for table in (now["hosts"], tested))
+        return {**now, "ports": tested, "faults": faults, "alerts": ongoing()}
+
+    def followed() -> list[str]:
+        """Machines surveillées : celles qui ont une cloche, et celles dont un port est surveillé."""
+        return sorted({*ports.hosts, *watch.bells}, key=lambda ip: int(ipaddress.IPv4Address(ip)))
+
+    def failing(ip: str) -> str:
+        """Ce qui ne va pas chez une machine surveillée, à la dernière mesure : « machine » si elle est hors ligne, « port », ou rien."""
+        x = presence.find(ip)
+        return "machine" if x and not x["up"] else "port" if any(r["down"] for r in ports.of(ip)) else ""
+
+    def ongoing() -> list[dict] | None:
+        """Les pannes en cours, telles que la surveillance les a confirmées, sauf celles qu'une mesure plus récente dément. None : elle n'a pas encore fait son premier passage."""
+        if watch.standing is None:
+            return None
+        out, mine = [], set(followed())
+        for ident, x in watch.standing.items():
+            ip, port = x.get("ip", ""), x.get("port", 0)
+            last = ports.results.get((ip, port)) if port else None
+            if ident.startswith("port:") and (port not in ports.hosts.get(ip, ()) or not last or not last["down"]) \
+                    or ident.startswith("machine:") and (ip not in mine or failing(ip) != "machine"):
+                continue
+            kind = "port" if port else "machine" if ident.startswith("machine:") else x["kind"]
+            out.append({"id": ident, "kind": kind, "ip": ip, "port": port, "service": T(KNOWN.get(port, "")), "name": x.get("machine") or x["name"],
+                        "state": last["state"] if last else "", "why": again(x["why"]), "for": max(0.0, time.time() - x["since"])})
+        return out
+
+    def survey(wanted: set[str] | None = None) -> None:
+        """Mesure les ports et les machines surveillés, et range le résultat là où toute l'interface le lit.
+
+        « wanted » : sujets à revérifier, avec toute leur machine. Sinon tout, sauf ce qu'un passage de présence ou un test vient de mesurer.
+        """
+        mine, now = followed(), time.time()
+        presence.keep(mine)
+        if wanted is not None:
+            mine = [ip for ip in mine if any(x.split(":")[1:2] == [ip] for x in wanted if x.startswith(("port:", "machine:")))]
+        if not mine:
+            return
+        old = lambda x: wanted is not None or not x or now - x["at"] >= 20  # noqa: E731
+        ips, doors = [ip for ip in mine if old(presence.find(ip))], lambda ips: {(ip, p) for ip in ips for p in ports.hosts.get(ip, ())}
+
+        def ping() -> tuple[dict, dict] | None:
+            """Un ping, puis une demande ARP : un pare-feu peut taire le premier, jamais la seconde. None : ce serveur ne peut faire ni l'un ni l'autre."""
+            try:
+                found = ping_all(ips) if ips else {}
+                rest = [ip for ip in ips if ip not in found]
+                return found, neighbours(rest)[0] if rest else {}
+            except OSError:
+                return None
+        with ThreadPoolExecutor(1) as side:        # en même temps : un port ou une machine qui se tait fait attendre quelques secondes
+            first = {k for k in doors(mine) if old(ports.results.get(k))}
+            heard = side.submit(ping)
+            ports.check(only=first)
+            found, macs = heard.result() or ({}, {})
+        silent = {ip for ip in ips if ip not in found and ip not in macs}
+        if anew := doors(silent) - first:          # un port vu ouvert il y a dix secondes ne prouve plus rien
+            ports.check(only=anew)
+        presence.vouched = presence.vouched - set(ips) | {ip for ip in silent if any(r["state"] in ("open", "closed") for r in ports.of(ip))}
+        if heard.result():
+            # Un silence ne veut dire « hors ligne » que pour une machine qu'on a déjà vue, ou qu'on a demandé de surveiller elle-même.
+            known = {x["ip"] for x in presence.book.all().values()} | {ip for ip, x in watch.bells.items() if x["machine"]}
+            presence.note(ips, found, macs, time.time(), known)
+
+    def recheck(ip: str = "", port: int = 0) -> None:
+        """Teste des ports à la demande, ou après un passage de présence. Si l'état a changé, la surveillance le confirme tout de suite."""
+        ports.check(ip, port)
+        watch.glance()
 
     @app.route("/api/ports")
     def ports_get():
@@ -826,14 +886,15 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
     def ports_host():
         ip = ports.set_host(body().get("ip"), body().get("ports"))
         watch.trim(ip, ports.hosts.get(ip, []))
-        ports.check(ip)
+        recheck(ip)
+        watch.wake.set()                           # un port de plus ou de moins à suivre
         return jsonify(seen_now())
 
     @app.route("/api/ports/test", methods=["POST"])
     def ports_test():
         """Teste maintenant des ports déjà surveillés : tous ceux d'une adresse, ou un seul."""
         ip, port = C.check_ip(str(body().get("ip") or ""), 4), body().get("port")
-        ports.check(ip, C.check_int(port, 1, 65535, T("Le numéro de port")) if port else 0)
+        recheck(ip, C.check_int(port, 1, 65535, T("Le numéro de port")) if port else 0)
         return jsonify(seen_now())
 
     @app.route("/api/ports/preset", methods=["POST"])
@@ -848,12 +909,13 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
 
     @app.route("/api/presence")
     def presence_get():
-        return jsonify(seen_now())
+        """Lu toutes les trois secondes par chaque page ouverte. « only » : les adresses qu'elle montre, si ce n'est pas le plan entier."""
+        return jsonify(seen_now(None if "only" not in request.args else set(request.args["only"].split(","))))
 
     @app.route("/api/presence/scan", methods=["POST"])
     def presence_scan():
         presence.scan()
-        threading.Thread(target=ports.check, daemon=True).start()          # le résultat suit : l'interface relit toutes les 3 s
+        threading.Thread(target=recheck, daemon=True).start()              # le résultat suit : l'interface relit toutes les 3 s
         return jsonify(seen_now())
 
     @app.route("/api/presence/interval", methods=["POST"])
@@ -899,21 +961,21 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
                 names.append(h["name"] or h["ip"] or ", ".join(h["macs"]))
                 edits.set(line)
             return edits, T("Bail fixe supprimé : ") + ", ".join(names)
-        store.edit(remove, list(body().get("ids", [])))
+        store.edit(remove, sent("ids"))
         return jsonify(ok=True)
 
     @app.route("/api/leases/delete", methods=["POST"])
     def leases_delete():
-        return jsonify(count=store.delete_leases([str(x) for x in body().get("ips", [])]))
+        return jsonify(count=store.delete_leases(sent("ips")))
 
     # -- DNS ------------------------------------------------------------------
 
     def resolver() -> tuple[str, int]:
         """Adresse et port où dnsmasq répond, d'après la configuration en service."""
         conf = store.config(live=True)
-        port = int(conf.first("port") or 53)
+        port = conf.first("port") or ""
         listen = [a.strip() for ln in conf.get("listen-address") for a in ln.value.split(",")]
-        return ("127.0.0.1" if not listen or "127.0.0.1" in listen else listen[0]), port
+        return ("127.0.0.1" if not listen or "127.0.0.1" in listen else listen[0]), int(port) if port.isdecimal() and int(port) < 65536 else 53
 
     @app.route("/api/dns")
     def dns_list():
@@ -936,13 +998,13 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
     @app.route("/api/dns", methods=["POST"])
     def dns_save():
         data = body()
-        typ, fields = str(data.get("type", "")), dict(data.get("fields") or {})
+        typ, fields = str(data.get("type", "")), data["fields"] if isinstance(data.get("fields"), dict) else {}
         store.edit(C.save_record, typ, fields, data.get("id"), s["direct_label"])
         return jsonify(ok=True)
 
     @app.route("/api/dns/delete", methods=["POST"])
     def dns_delete():
-        store.edit(C.delete_records, list(body().get("ids", [])))
+        store.edit(C.delete_records, sent("ids"))
         return jsonify(ok=True)
 
     # -- services et reverse proxies : DNS et Nginx Proxy Manager ensemble ------------
@@ -980,9 +1042,9 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
     @app.route("/api/services/delete", methods=["POST"])
     def service_delete():
         data = body()
-        for x in data.get("hosts") or []:
+        for x in sent("hosts", dict):
             proxies.get(x.get("proxy")).remove(number(x.get("id")), str(data.get("name", "")).lower())
-        ids = [str(x) for x in data.get("ids") or [] if x]
+        ids = [x for x in sent("ids") if x]
         if ids:
             store.edit(C.delete_records, ids)
         return jsonify(ok=True)
@@ -1010,13 +1072,16 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         services, resolve = all_services(conf, rows, dhcp), S.Names(conf, rows, dhcp).resolve
 
         def service(url):
-            ip = resolve(urllib.parse.urlsplit(url).hostname or "")
+            try:
+                u = urllib.parse.urlsplit(url)
+                ip, _ = resolve(u.hostname), u.port              # un port impossible est refusé ici
+            except (ValueError, AttributeError):   # dans NPM, l'adresse est un texte libre. Les autres services se testent quand même
+                return lambda: (False, 0, later("son adresse est mal écrite ({0})", url))
 
             def test():
                 good, ms, why = look(url, ip)
-                machine = presence.hosts.get(ip)
-                if not good and machine:
-                    why = later("la machine répond, mais {0}", why) if machine["up"] else later("la machine ne répond pas")
+                if not good and ip and (here := reach(ip)) is not None:
+                    why = later("la machine est en ligne, mais {0}", why) if here else later("la machine est hors ligne")
                 return good, ms, why
             return test
 
@@ -1030,14 +1095,16 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
 
         out = [{"id": "dnsmasq", "kind": "dnsmasq", "name": "dnsmasq", "test": dnsmasq, "quiet": False, "tail": T("Le réseau n'a plus de DNS ni de DHCP.")}]
         out += health_subjects(conf)
-        for ip, x in watch.bells.items():
-            name = machine_name(ip, rows)
-            if x["machine"]:
-                out.append({"id": "machine:" + ip, "kind": "machine", "name": name, "ip": ip, "quiet": False, "test": lambda ip=ip: reach(ip)})
-            for port in x["ports"]:
-                if port in ports.hosts.get(ip, ()):
-                    out.append({"id": f"port:{ip}:{port}", "kind": "port", "under": "machine:" + ip, "name": port_name(port, name), "ip": ip, "quiet": False,
-                                "test": lambda ip=ip, port=port: try_port(ip, port)})
+        named = namer(conf, rows)
+        for ip in followed():
+            bell, mine, name, machine = watch.bells.get(ip, {"machine": False, "ports": []}), ports.hosts.get(ip, []), named(ip), "machine:" + ip
+            rung, plain = [p for p in mine if p in bell["ports"]], {"ip": ip, "machine": name}
+            # Hors ligne, une machine parle pour ses ports : l'alerte part aussi si seul l'un d'eux a une cloche.
+            out.append({"id": machine, "kind": "machine" if bell["machine"] or not rung else "port", "name": name, "ip": ip, "quiet": not bell["machine"] and not rung, "read": True,
+                        "test": lambda ip=ip: machine_reading(ip), "say": machine_words(name, mine), "heirs": [f"port:{ip}:{p}" for p in rung], "plain": plain})
+            for port in mine:
+                out.append({"id": f"port:{ip}:{port}", "kind": "port", "under": machine, "name": port_name(port, name), "ip": ip, "quiet": port not in rung, "read": True,
+                            "test": lambda ip=ip, port=port: port_reading(ip, port), "plain": {**plain, "port": port}})
         for p in proxies.items:
             ip, count = resolve(conf.fqdn(p.saved["target"])), sum(x["proxy"] == p.saved["id"] for x in services)
             if ip and count:
@@ -1049,29 +1116,65 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
                 out.append({"id": "tile:" + t["id"], "kind": "service", "name": t["title"], "url": t["proxy"] or t["direct"], "quiet": t["quiet"], "test": service(t["direct"])})
         return out
 
-    def machine_name(ip: str, rows: list[dict]) -> str:
-        """« nas (192.168.1.5) » : un nom court, et l'adresse qui lève le doute."""
-        end = "." + store.config(live=True).domain
-        known = [x["name"].removesuffix(end) for x in rows if x["type"] in ("A", "DHCP") and ip in x["value"].split(", ")]
-        plain = [n for n in known if not n.endswith("." + s["direct_label"])] or [n.removesuffix("." + s["direct_label"]) for n in known]
-        fixed = [r["name"] for r in C.reservations(store.config(live=True)) if r["ip"] == ip and r["name"]]          # bail fixe dont l'appareil n'est pas encore venu
-        name = plain[0] if plain else fixed[0] if fixed else next((e["name"] for e in presence.book.all().values() if e["ip"] == ip and e["name"]), "")
-        return f"{name} ({ip})" if name else ip
+    def namer(conf, rows: list[dict]):
+        """De quoi nommer une machine : « nas (192.168.1.5) », un nom court, et l'adresse qui lève le doute."""
+        end, direct, known = "." + conf.domain, "." + s["direct_label"], {}
+        for x in rows:
+            if x["type"] in ("A", "DHCP"):
+                for ip in x["value"].split(", "):
+                    known.setdefault(ip, []).append(x["name"].removesuffix(end))
+        fixed = {r["ip"]: r["name"] for r in C.reservations(conf) if r["ip"] and r["name"]}          # bail fixe dont l'appareil n'est pas encore venu
+        met = {e["ip"]: e["name"] for e in presence.book.all().values() if e["name"]}
+
+        def name(ip: str) -> str:
+            mine = known.get(ip, [])
+            plain = [n for n in mine if not n.endswith(direct)] or [n.removesuffix(direct) for n in mine]
+            found = plain[0] if plain else fixed.get(ip) or met.get(ip, "")
+            return f"{found} ({ip})" if found else ip
+        return name
 
     def port_name(port: int, machine: str) -> str:
         kind = T(KNOWN.get(port, ""))
         return T("Le port {0} ({1}) de {2}", port, kind, machine) if kind else T("Le port {0} de {1}", port, machine)
 
-    def reach(ip: str) -> tuple[bool, int, str]:
-        """Un ping, puis une demande ARP : un pare-feu peut taire le premier, jamais la seconde."""
-        found = ping_all([ip])
-        if ip in found:
-            return True, round(found[ip]), ""
-        return (True, 0, "") if neighbours([ip])[0].get(ip) else (False, 0, later("aucune réponse sur le réseau"))
+    def port_label(port: int) -> str:
+        """« HTTPS (443) », ou « 8123 »."""
+        kind = T(KNOWN.get(port, ""))
+        return f"{kind} ({port})" if kind else str(port)
 
-    def try_port(ip: str, port: int) -> tuple[bool, int, str]:
-        found, ms = probe(ip, port)
-        return found == "open", round(ms or 0), "" if found == "open" else later("la machine refuse la connexion") if found == "closed" else later("pas de réponse")
+    def machine_words(name: str, mine: list[int]):
+        """Ce que dit l'alerte d'une machine hors ligne, avec les ports qu'on surveille chez elle."""
+        tail = " " + T("Ports surveillés : {0}.", ", ".join(map(port_label, mine))) if mine else ""
+
+        def say(ok: bool, why: str, lasted: str) -> tuple[str, str]:
+            if ok:
+                return T("{0} est de nouveau en ligne", name), T("{0} est de nouveau en ligne, après {1} hors ligne.", name, lasted)
+            return T("{0} est hors ligne", name), (T("{0} est hors ligne depuis {1} : {2}.", name, lasted, why) if lasted else T("{0} est hors ligne : {1}.", name, why)) + tail
+        return say
+
+    def reach(ip: str) -> bool | None:
+        """Cette machine est-elle en ligne en ce moment ? Un ping, puis une demande ARP : un pare-feu peut taire le premier, jamais la seconde. None : on ne peut pas le dire."""
+        x = presence.find(ip)
+        if x and time.time() - x["at"] < 90:
+            return x["up"]
+        try:
+            return bool(ping_all([ip]) or neighbours([ip])[0]) or (False if x else None)
+        except OSError:
+            return None
+
+    def machine_reading(ip: str) -> tuple[bool, int, str]:
+        """Dernière mesure d'une machine surveillée, faite par survey()."""
+        x = presence.find(ip)
+        if not x or time.time() - x["at"] > 180:
+            raise H.Unknown
+        return x["up"], round(x["ms"] or 0), "" if x["up"] else later("aucune réponse sur le réseau")
+
+    def port_reading(ip: str, port: int) -> tuple[bool, int, str]:
+        x, machine = ports.results.get((ip, port)), presence.find(ip)
+        if not x:
+            raise H.Unknown
+        return x["state"] == "open", round(x["ms"] or 0), "" if x["state"] == "open" else later("la machine est en ligne, mais refuse la connexion") if x["state"] == "closed" \
+            else later("la machine est en ligne, mais ce port ne répond pas") if machine and machine["up"] else later("aucune réponse")
 
     rivals = app.rivals = H.Rivals(lambda: G.rivals())
 
@@ -1091,7 +1194,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
             rows.append(("dhcp", rivals.look, T("Un autre serveur DHCP répond"), T("Un autre serveur DHCP est actif sur le réseau : {1}. Des appareils peuvent recevoir de mauvais réglages. Coupez-le, souvent dans la box."),
                          T("Plus d'autre serveur DHCP"), T("L'autre serveur DHCP ne répond plus : {0} est de nouveau le seul.")))
         return [{"id": k, "kind": k, "name": k, "quiet": False, "first": True, "test": test,
-                 "say": lambda ok, why, a=(t1, m1), b=(t2, m2): (b[0], fill(b[1], (host, why))) if ok else (a[0], fill(a[1], (host, why)))} for k, test, t1, m1, t2, m2 in rows]
+                 "say": lambda ok, why, lasted, a=(t1, m1), b=(t2, m2): (b[0], fill(b[1], (host, why))) if ok else (a[0], fill(a[1], (host, why)))} for k, test, t1, m1, t2, m2 in rows]
 
     def facts() -> dict:
         certs = []
@@ -1114,7 +1217,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         return {"new": presence.book.newcomers(), "certs": certs, "logins": list(gate.alarms), "versions": versions, "boot": H.boot(),
                 "clashes": [{"ip": ip, "macs": x["macs"]} for ip, x in presence.hosts.items() if x["up"] and len(x["macs"]) > 1]}
 
-    watch = app.watch = Watch(s["state_dir"], subjects, facts, resolve_live, hostname)
+    watch = app.watch = Watch(s["state_dir"], subjects, facts, resolve_live, hostname, survey)
 
     @app.route("/api/alerts")
     def alerts_get():
@@ -1127,11 +1230,12 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         rows, _ = dns_rows(conf)
         seen, tested = presence.status()["hosts"], ports.status()
         order = lambda ip: int(ipaddress.IPv4Address(ip))  # noqa: E731
-        devices = {ip for ip in {*seen, *(r["ip"] for r in C.reservations(conf) if r["ip"])} if ":" not in ip}
-        return jsonify(**watch.settings(), machines=[{
-            "ip": ip, "name": machine_name(ip, rows), "on": watch.bells.get(ip, {}).get("machine", False), "state": seen.get(ip, {}).get("state", ""),
-            "ports": [{**p, "on": p["port"] in watch.bells.get(ip, {"ports": ()})["ports"]} for p in tested.get(ip, [])]} for ip in sorted({*watch.bells, *tested}, key=order)],
-            others=[{"ip": ip, "name": machine_name(ip, rows)} for ip in sorted(devices - {*watch.bells, *tested}, key=order)],
+        devices, named = {ip for ip in {*seen, *(r["ip"] for r in C.reservations(conf) if r["ip"])} if ":" not in ip}, namer(conf, rows)
+        shown = sorted({*watch.bells, *tested}, key=order)
+        return jsonify(**watch.settings(), presence=seen_now(set(shown)), machines=[{
+            "ip": ip, "name": named(ip), "on": watch.bells.get(ip, {}).get("machine", False),
+            "ports": [{**p, "on": p["port"] in watch.bells.get(ip, {"ports": ()})["ports"]} for p in tested.get(ip, [])]} for ip in shown],
+            others=[{"ip": ip, "name": named(ip)} for ip in sorted(devices - {*watch.bells, *tested}, key=order)],
             services=[{"id": t["id"], "title": t["title"], "on": not t["quiet"], "ok": (watch.state.get("tile:" + t["id"]) or {}).get("ok")} for t in dashboard.tiles(service_list())[0] if t["watched"]])
 
     @app.route("/api/alerts/channel", methods=["POST"])
@@ -1161,6 +1265,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         if port and port not in ports.hosts.get(ip, ()):
             raise ConfError(T("Ce port n'est plus surveillé."))
         watch.ring(ip, port, on)
+        watch.wake.set()                           # une machine de plus à suivre : sa première mesure n'attend pas la minute suivante
         return jsonify(ok=True, bell=watch.bells.get(ip))
 
     @app.route("/api/alerts/wait", methods=["POST"])
@@ -1203,10 +1308,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
                 names.setdefault(ip, []).append(name)
         free = [{"host": min(found, key=lambda n: (not n.endswith(end), n)), "ip": ip, "names": found} for ip, found in names.items()
                 if ip not in taken and not ip.startswith("127.")]
-        for x in [*machines, *free]:
-            seen = presence.hosts.get(x["ip"])
-            x["up"] = None if not seen else bool(seen["up"])
-        return jsonify(logins=shells.login_list(), keys=shells.key_list(), own=_host_addresses()[0], machines=machines, free=sorted(free, key=lambda x: tuple(int(n) for n in x["ip"].split("."))), domain=conf.domain)
+        return jsonify(presence=seen_now({x["ip"] for x in [*machines, *free]}), logins=shells.login_list(), keys=shells.key_list(), own=_host_addresses()[0], machines=machines, free=sorted(free, key=lambda x: tuple(int(n) for n in x["ip"].split("."))), domain=conf.domain)
 
     @app.route("/api/ssh/<action>", methods=["POST"])
     def ssh_change(action):
@@ -1214,7 +1316,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         host = str(data.get("host") or "").strip().lower()
         if action == "save":
             login = str(data.get("login") or "")
-            hosts = [host] if host else [shells.clean_host(h) for h in data.get("hosts") or []]
+            hosts = [host] if host else [shells.clean_host(h) for h in sent("hosts")]
             resolve = live_names().resolve
             for h in hosts:
                 if not resolve(h):
@@ -1252,7 +1354,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
     def ssh_installed(ident):
         if not (job := shells.jobs.get(ident)):
             raise ConfError(T("Cette installation n'est plus suivie. Rechargez la page."))
-        return jsonify({k: job[k] for k in ("host", "done", "ok", "text", "lines")})
+        return jsonify({k: job.get(k) for k in ("host", "done", "ok", "text", "lines", "notice")})
 
     @app.route("/api/ssh/session/<ident>")
     def ssh_read(ident):
@@ -1284,10 +1386,11 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
 
     @app.route("/api/export", methods=["POST"])
     def export_make():
-        name, data, _ = export(store, str(body().get("phrase") or ""), config)
+        name, data, made = export(store, str(body().get("phrase") or ""), config)
         log("Export complet téléchargé par {0}", g.user['name'])
         res = app.response_class(data, mimetype="application/octet-stream")
         res.headers["Content-Disposition"] = f'attachment; filename="{name}"'
+        res.headers["X-Left-Out"] = urllib.parse.quote(json.dumps(made["left"]))
         return res
 
     @app.route("/api/import/open", methods=["POST"])
@@ -1326,7 +1429,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
                 known.setdefault(resolve(x["host"]), []).append(x)
             direct = {x["name"]: x["direct_name"] for x in services}
             for t in shown:
-                found = known.get(resolve(urllib.parse.urlsplit(t["direct"]).hostname or "") or "-", [])
+                found = known.get(resolve(host_of(t["direct"])) or "-", [])
                 best = next((x for x in found if x["host"] == direct.get(t["id"])), found[0] if found else None)
                 t["ssh"] = best and {"host": best["host"], "user": best["user"]}
         if not g.user:                             # sans compte : le lien affiché, pas l'autre adresse ni les tuiles retirées
@@ -1337,7 +1440,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
                     x["title"] = x["title"] if x["named"] else ""
             for t in shown:
                 t["direct" if t["first"] == "proxy" else "proxy"] = ""
-                t["why"] = {"up": T("Répond"), "lost": T("Ne répond plus"), "down": T("Ne répond pas")}.get(t["state"], "")
+                t["why"] = {"up": T("En service"), "lost": T("Un essai raté, vérification en cours"), "down": T("Service en panne")}.get(t["state"], "")
                 del t["quiet"]
                 t.pop("look", None)
         return jsonify(tiles=shown, hidden=hidden, pages=pages, grid=dashboard.grid, labels=dashboard.labels, working=dashboard.working, linked=any(p.connected for p in proxies.items),
@@ -1359,7 +1462,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
     @app.route("/api/dashboard/order", methods=["POST"])
     def dashboard_order():
         data = body()
-        dashboard.reorder(data.get("ids") or [], str(data.get("page") or BASE), data.get("groups"))
+        dashboard.reorder(sent("ids"), str(data.get("page") or BASE), data.get("groups"))
         return jsonify(ok=True)
 
     @app.route("/api/dashboard/<action>", methods=["POST"])
@@ -1442,7 +1545,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
                 item.set_url(url)
             if dns:
                 store.edit(C.retarget, *change)
-        except ConfError as e:
+        except Exception as e:
             if not p:
                 proxies.remove(item.saved["id"])
             if isinstance(e, NeedCode):
@@ -1478,7 +1581,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         source, dest = proxies.get(ident), proxies.get(data.get("to"))
         rows, dhcp = dns_rows(conf)
         resolve, target = S.Names(conf, rows, dhcp).resolve, conf.fqdn(dest.saved["target"])
-        wanted = set(data.get("names") or [])
+        wanted = set(sent("names"))
         chosen = [x for x in all_services(conf, rows, dhcp) if x["proxy"] == source.saved["id"] and x["cname_id"] and x["name"] in wanted]
         if source is dest or not chosen:
             raise ConfError(T("Choisissez au moins un service et un autre reverse proxy."))
@@ -1545,7 +1648,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         except socket.timeout:
             raise ConfError(T("dnsmasq n'a pas répondu en 3 secondes."))
         except OSError as e:
-            raise ConfError(T("dnsmasq ne répond pas sur {0}:{1} ({2}).", server, port, e.strerror or e))
+            raise ConfError(T("dnsmasq ne répond pas sur {0}:{1} ({2}).", server, port, reason(e)))
         except (ValueError, UnicodeError):
             raise ConfError(T("« {0} » n'est pas un nom DNS valide.", name))
         ms = round((time.perf_counter() - start) * 1000, 1)
@@ -1569,7 +1672,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
         """Fichiers à transmettre : leur texte, pour les relire avant, et le même contenu en ZIP."""
         conf = store.config()
         rows, dhcp = dns_rows(conf)
-        files = diagnostic.collect(store, presence, proxies, s, resolver(), rows, all_services(conf, rows, dhcp), dhcp, body())
+        files = diagnostic.collect(store, presence, proxies, watch, ports, s, resolver(), rows, all_services(conf, rows, dhcp), dhcp, body())
         name, data = time.strftime("homenetwork-diagnostic-%Y%m%d-%H%M"), io.BytesIO()
         with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
             for path, text in files.items():
@@ -1618,7 +1721,7 @@ def create_app(settings: dict, config: str = CONFIG) -> Flask:
     @app.route("/api/file", methods=["POST"])
     def file_save():
         data = body()
-        path, text = data.get("path", ""), str(data.get("text", ""))
+        path, text = str(data.get("path", "")), str(data.get("text", ""))
         with store.lock:
             conf = store.config()
             if path not in conf.files:

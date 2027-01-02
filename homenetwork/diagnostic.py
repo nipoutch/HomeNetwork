@@ -14,9 +14,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import VERSION, credits, dnsquery
 from .conf import Config, parse_option, records
+from .notify import ADDRESS
 from .store import Store, diff, without_queries
 from .system import interface, run, virtualisation
-from .lang import T
+from .lang import T, reason
 
 MAX_TEXT = 300_000                                 # caractères gardés par fichier (la fin, plus récente)
 
@@ -115,7 +116,7 @@ def check_names(conf: Config, resolver: tuple[str, int], dhcp: dict[str, str]) -
             got = {a["value"] for a in res["answers"] if a["type"] == "A"}
             state = res["rcode"]
         except (OSError, ValueError, IndexError) as e:
-            got, state = set(), T("pas de réponse ({0})", e)
+            got, state = set(), T("pas de réponse ({0})", reason(e))
             if len(bad) > 5 and not good:          # dnsmasq arrêté : inutile d'attendre chaque nom
                 bad.append(T("… arrêté là : dnsmasq ne répond pas."))
                 break
@@ -126,7 +127,7 @@ def check_names(conf: Config, resolver: tuple[str, int], dhcp: dict[str, str]) -
     return "\n".join([T("{0} noms répondent comme prévu, {1} non.", good, len(bad)), "", *bad])
 
 
-def collect(store: Store, presence, proxies, settings: dict, resolver: tuple[str, int], rows: list[dict], services: list[dict],
+def collect(store: Store, presence, proxies, watch, ports, settings: dict, resolver: tuple[str, int], rows: list[dict], services: list[dict],
             dhcp: dict[str, str], options: dict) -> dict[str, str]:
     """Fichiers du dossier {nom: texte}, nommés en anglais pour que tout le monde s'y retrouve. Options : devices, journal, mask."""
     live, files = store.config(live=True), {}
@@ -173,6 +174,12 @@ def collect(store: Store, presence, proxies, settings: dict, resolver: tuple[str
         "linked": p.connected, "error": p.error, "hosts": p.hosts, "certificates": p.certs,
         # Les identifiants des comptes ne sont pas nécessaires, seulement leur nombre.
         "access_lists": None if p.lists is None else [{**x, "users": len(x["users"])} for x in p.lists]} for p in proxies.items], indent=2, ensure_ascii=False)
+    # Ce que la surveillance a mesuré, ce qu'elle tient pour une panne, et qui en est prévenu. Ni adresse de serveur, ni sujet ntfy, ni compte.
+    files["notifications.json"] = json.dumps({
+        "now": time.time(), "problem": watch.broken, "outages": watch.standing, "measures": watch.state, "first_failures": watch.down, "told": {k: x for k, x in watch.told.items() if options.get("devices") or not k.startswith(("mac:", "essais:"))},
+        "ports": {f"{ip}:{port}": x for (ip, port), x in ports.results.items()}, "machines": {**presence.apart, **presence.hosts} if options.get("devices") else len(presence.hosts),
+        "channels": {k: {"on": k in watch.on, "muted_kinds": watch.off[k], "last_sent": watch.sent.get(k), "error": ADDRESS.sub("(hidden)", watch.errors.get(k, ""))} for k in watch.ways if watch.ways[k]},
+        "waiting": len(watch.queue), "bells": watch.bells, "delays": watch.waits, "plan_interval": presence.interval}, indent=1, ensure_ascii=False)
     files["history.txt"] = "\n".join(
         f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(v['time']))} {'; '.join(v['labels'])}" for v in store.history()[:30]) or T("Vide.")
 

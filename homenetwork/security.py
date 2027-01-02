@@ -15,6 +15,7 @@ import threading
 import time
 
 from .backup import LIMIT
+from .lang import log, reason
 from .update import read_json, write_private
 
 SLEEP = 12 * 3600              # session fermée après douze heures sans rien faire
@@ -143,7 +144,10 @@ class Sessions:
         now = time.time()
         self.open = {k: x for k, x in self.open.items() if now - x["seen"] < SLEEP and now - x["born"] < LIFE}
         self.places = {u: kept for u, p in self.places.items() if (kept := dict(sorted(((a, t) for a, t in p.items() if now - t < LIFE), key=lambda x: -x[1])[:20]))}
-        write_private(self.path, json.dumps({"open": self.open, "places": self.places, "old_until": self.old_until}))
+        try:
+            write_private(self.path, json.dumps({"open": self.open, "places": self.places, "old_until": self.old_until}))
+        except OSError as e:                       # disque plein : c'est justement là qu'il faut pouvoir se connecter. Au redémarrage, on retapera son mot de passe
+            log("Sessions non enregistrées : {0}", reason(e))
 
     def start(self, user: str, ip: str) -> str:
         sid, now = secrets.token_urlsafe(24), time.time()

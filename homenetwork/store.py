@@ -23,8 +23,8 @@ import tempfile
 import threading
 import time
 
-from .conf import CRITICAL, LONGEST, Config, ConfError, bare_key, refuse_dangerous
-from .lang import T
+from .conf import CRITICAL, IPV4, LONGEST, Config, ConfError, bare_key, refuse_dangerous
+from .lang import T, reason
 from .system import dnsmasq, run
 
 NAME = __package__             # « homenetwork » : nom du paquet, des dossiers, du service et de la commande
@@ -61,29 +61,55 @@ class ApplyError(ConfError):
         self.log = log
 
 
-def atomic_write(path: str, text: str) -> None:
-    """Écrit un fichier d'un bloc, en gardant ses droits et son propriétaire."""
-    path = os.path.realpath(path)
-    data = text.encode("utf-8", "surrogateescape")
-    st = os.stat(path) if os.path.exists(path) else None
-    # Le point initial évite que dnsmasq ne lise le fichier temporaire dans un conf-dir.
-    fd, tmp = tempfile.mkstemp(prefix=".homenetwork-", dir=os.path.dirname(path))
+def write_all(texts: dict[str, str]) -> None:
+    """Remplace plusieurs fichiers ensemble, en gardant leurs droits et leur propriétaire.
+
+    Chaque copie est entière avant la première mise en place : un disque plein n'en change donc aucun.
+    """
+    ready = []
     try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, st.st_mode & 0o7777 if st else 0o644)
-        if st:
-            os.chown(tmp, st.st_uid, st.st_gid)
-        try:
-            os.replace(tmp, path)
-        except OSError:                # fichier monté individuellement : on écrit dedans
-            with open(path, "wb") as f:
+        for name, text in texts.items():
+            path, data = os.path.realpath(name), text.encode("utf-8", "surrogateescape")
+            st = os.stat(path) if os.path.exists(path) else None
+            # Le point initial évite que dnsmasq ne lise le fichier temporaire dans un conf-dir.
+            fd, tmp = tempfile.mkstemp(prefix=".homenetwork-", dir=os.path.dirname(path))
+            ready.append((tmp, path, data))
+            with os.fdopen(fd, "wb") as f:
                 f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, st.st_mode & 0o7777 if st else 0o644)
+            if st:
+                os.chown(tmp, st.st_uid, st.st_gid)
+        for tmp, path, data in ready:
+            try:
+                os.replace(tmp, path)
+            except OSError:            # fichier monté individuellement : on écrit dedans
+                with open(path, "wb") as f:
+                    f.write(data)
     finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        for tmp, *_ in ready:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+
+def atomic_write(path: str, text: str) -> None:
+    """Remplace un fichier d'un bloc."""
+    write_all({path: text})
+
+
+def put_back(texts: dict[str, str | None]) -> None:
+    """Remet des fichiers comme ils étaient. Rien : ce fichier n'existait pas. Ceux qui n'ont pas changé ne sont pas réécrits."""
+    def now(path: str) -> bytes | None:
+        try:
+            with open(path, "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+    changed = {p: t for p, t in texts.items() if now(p) != (None if t is None else t.encode("utf-8", "surrogateescape"))}
+    for path in [p for p, t in changed.items() if t is None]:
+        os.unlink(path)
+    write_all({p: t for p, t in changed.items() if t is not None})
 
 
 def sha(text: str | None) -> str | None:
@@ -193,10 +219,13 @@ class Store:
     # -- modifications en attente --------------------------------------------
 
     def _save_pending(self) -> None:
-        if not self.pending:
-            self.labels = []
-        atomic_write(self.pending_file, json.dumps({"files": self.pending, "labels": self.labels}))
-        os.chmod(self.pending_file, 0o600)
+        if self.pending:
+            atomic_write(self.pending_file, json.dumps({"files": self.pending, "labels": self.labels}))
+            os.chmod(self.pending_file, 0o600)
+            return
+        self.labels = []                   # plus rien en attente : pas de fichier, donc rien à écrire, même sur un disque plein
+        if os.path.exists(self.pending_file):
+            os.unlink(self.pending_file)
 
     def stage(self, texts: dict[str, str], label: str, trusted: bool = False) -> None:
         """Ajoute des contenus de fichiers aux modifications en attente.
@@ -218,15 +247,13 @@ class Store:
             try:
                 if not trusted:
                     self._refuse(live, texts)
-                problem = self.check()
-            except ConfError:
-                self.pending = old_pending
+                if problem := self.check():
+                    raise ConfError(problem)
+                self.labels = old_labels + [label]
+                self._save_pending()
+            except Exception:                  # refusé, ou impossible à enregistrer : rien n'est en attente de plus
+                self.pending, self.labels = old_pending, old_labels
                 raise
-            if problem:
-                self.pending = old_pending
-                raise ConfError(problem)
-            self.labels = old_labels + [label]
-            self._save_pending()
 
     def _refuse(self, live: Config, texts: dict[str, str]) -> None:
         """Voir conf.refuse_dangerous. Les lignes déjà dans les fichiers du serveur ne sont pas remises en cause."""
@@ -321,30 +348,29 @@ class Store:
             live = self.config(live=True)
             before = {p: live.text(p) for p in self.pending}
             after = {p: v["text"] for p, v in self.pending.items()}
+            # L'historique d'abord : s'il ne peut pas s'écrire, mieux vaut le savoir avant d'avoir changé quoi que ce soit.
+            entry = {"time": time.time(), "user": user, "labels": self.labels, "before": before, "after": after}
+            name = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}.json"
+            target = os.path.join(self.s["state_dir"], "versions", name)
             try:
-                for path, text in after.items():
-                    atomic_write(path, text)
-                ok, log = self.restart()
+                atomic_write(target, json.dumps(entry))
+                os.chmod(target, 0o600)
+                write_all(after)
             except OSError as e:
-                ok, log = False, T("Écriture impossible : {0}", e)
+                put_back(before)
+                if os.path.exists(target):
+                    os.unlink(target)
+                raise ApplyError(T("Écriture impossible ({0}) : rien n'a changé, et vos modifications attendent toujours.", reason(e))) from None
+            ok, log = self.restart()
             if not ok:
-                for path, text in before.items():
-                    if text is None:
-                        if os.path.exists(path):
-                            os.unlink(path)
-                    else:
-                        atomic_write(path, text)
+                put_back(before)
+                os.unlink(target)
                 back, log2 = self.restart()
                 raise ApplyError(
                     T("dnsmasq n'a pas redémarré avec cette configuration. ") +
                     (T("L'ancienne a été remise et le service tourne.") if back else
                      T("L'ancienne a été remise, mais le service ne repart toujours pas : voyez le journal ci-dessous.")),
                     log if back else log + "\n" + log2)
-            entry = {"time": time.time(), "user": user, "labels": self.labels, "before": before, "after": after}
-            name = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}.json"
-            target = os.path.join(self.s["state_dir"], "versions", name)
-            atomic_write(target, json.dumps(entry))
-            os.chmod(target, 0o600)
             for old in self._versions()[100:]:
                 os.unlink(os.path.join(self.s["state_dir"], "versions", old + ".json"))
             self.pending = {}
@@ -471,7 +497,7 @@ class Store:
                     f.seek(max(0, f.tell() - lines * 300))
                     return "\n".join(f.read().decode("utf-8", "replace").splitlines()[-lines:])
             except OSError as e:
-                return T("Journal {0} illisible : {1}", facility, e)
+                return T("Journal {0} illisible : {1}", facility, reason(e))
         count = lines if queries else max(lines, 20000)
         text = self.service.journal(count)
         return text if queries else "\n".join([r for r in text.split("\n") if not QUERY.search(r)][-lines:])
@@ -491,7 +517,7 @@ class Store:
             if p and p[0] == "duid":
                 v6 = True
                 continue
-            if len(p) < 4 or not p[0].isdigit():
+            if len(p) < 4 or not p[0].isdigit() or not (":" in p[2] if v6 else IPV4.fullmatch(p[2])):
                 continue
             out.append({"expires": int(p[0]), "mac": "" if v6 else p[1].lower(), "ip": p[2],
                         "name": "" if p[3] == "*" else p[3],

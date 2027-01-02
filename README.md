@@ -140,12 +140,21 @@ stay with the machine. The file is not modified; “Read it again” goes back.
 Right-click an address on the map, “Monitor ports”: by hand (`22, 8080, 5000-5003`) or from a ready-made list, from which you then remove what is not needed. “Port lists”,
 “Administration” menu, manages these lists; changing one does not affect machines already set.
 
-The test opens a TCP connection from this server and closes it, as often as the presence check. Green: open. Red: the machine refuses. Orange: nothing answers (machine off, or
-a firewall). UDP is not tested: an open UDP port usually says nothing. 50 ports per address, 1000 in all. Ports are tied to the IP address: for a machine on a dynamic lease,
-fix its address first.
+Every minute, this server opens a TCP connection to each port, and closes it:
 
-When a monitored port stops responding, its cell turns red on the map, and after thirty seconds a red banner appears on every page; stripes mean that the whole machine is silent. “Hide” removes
-the banner in this browser until this outage ends. Neither a channel nor a bell is needed.
+| State | What it means |
+|---|---|
+| open | the service accepts the connection |
+| closed | the machine is online but refuses the connection: the service is probably stopped |
+| not responding | nothing comes back: a stuck service, a firewall, or a machine that is offline |
+
+UDP is not tested: an open UDP port usually says nothing. 50 ports per address, 1000 in all. Ports are tied to the IP address: for a machine on a dynamic lease, fix its address
+first.
+
+A failure is checked again fifteen seconds later. If it is confirmed, it is an outage: a red banner appears on every page and, if the bell of the port is lit, the alert leaves at the same
+moment. The map, the details of an address, the banner and the alerts read the same measurement, and an open page updates itself within a few seconds. On the map, a plain red square is a
+machine that is online with a port not responding; a striped red square is a machine that is entirely offline, and then speaks for its ports. “Hide” removes the banner in this browser until
+this outage ends. Neither a channel nor a bell is needed for the banner.
 
 ## Notifications
 
@@ -153,14 +162,15 @@ the banner in this browser until this outage ends. Neither a channel nor a bell 
 
 - **How**: three channels, to be used alone or together. Each one can be tried before it is saved, and a failure of one does not hold the others. Its switch cuts everything sent
   through it, without losing its settings;
-- **About what**: a table, one row per event and one column per channel. It covers dnsmasq, the upstream DNS servers, a DHCP range almost full, another DHCP server, address conflicts,
+- **About what**: a table, one row per event and one column per channel. It covers dnsmasq, the Internet DNS servers, a DHCP range almost full, another DHCP server, address conflicts,
   the disk, the memory and the restart of this server, new versions, machines, ports, services, reverse proxies and certificates;
 - **After how long**: the common delay before an outage is announced. A shorter interruption goes unreported, and so does its end;
 - **For which machines**: one bell per machine, per monitored port and per service. Next to it, the clock sets an individual delay; without its own, a port follows its machine, then the
   common delay. Bells and clocks are also in the details of an address and in its right-click menu.
 
-The chosen machines and ports are tested every minute, and an outage is only announced after the second failure. The delay is counted from the first one. It does not apply to a dnsmasq stop, announced right away, nor to measurements such as the disk. When a monitored machine is silent, its ports are not announced one by
-one; when it comes back, they have three minutes to start again. Looking for another DHCP server sends a real request on the network, once an hour, without ever taking an address;
+The chosen machines and ports are tested every minute, whatever the frequency set under the map, and an outage is only announced after the second failure. The delay is counted from the first
+one. It does not apply to a dnsmasq stop, announced right away, nor to measurements such as the disk. A machine is online as soon as it answers a ping, an ARP request, or on one of its
+monitored ports. Offline, it gives rise to a single alert, not one per port; when it comes back, its ports have three minutes to start again. Looking for another DHCP server sends a real request on the network, once an hour, without ever taking an address;
 unticking its row stops it.
 
 **ntfy**, for a notification on your phone without an outside service: the address of your server, the topic, and if needed an access token or an account allowed to write to it.
@@ -188,7 +198,8 @@ node of your choice (Telegram, e-mail…) with `{{ $json.body.title }}` and `{{ 
      "events": [{"type": "service", "ok": false, "id": "tile:photo.home.lan", "name": "photo", "url": "https://photo.home.lan", …}]}
 
 `title` and `message` are in the server's language. The other values are the same in every language: `level` is `alerte` (a problem) or `info` (back to normal), and `type` is
-`service`, `dnsmasq`, `proxy`, `appareil` (new device), `certificat` (about to expire), `connexion` (password attempts) or `version`. A message that cannot be sent is retried
+`dnsmasq`, `amont` (Internet DNS), `plage` (DHCP range almost full), `dhcp` (another DHCP server), `conflit` (address conflict), `disque` (disk), `memoire` (memory), `redemarrage`
+(restart), `version`, `connexion` (password attempts), `machine`, `port`, `appareil` (new device), `service`, `proxy` or `certificat` (about to expire). A message that cannot be sent is retried
 for a day. HomeNetwork obviously cannot report its own failure: an outside tool can query `/api/health`, without an account, which answers `{"ok": true, "dnsmasq": true}`.
 
 ## SSH connections
@@ -245,10 +256,11 @@ Between the change of address and “Apply”, devices have no DNS: do one right
 
 ## Presence of machines
 
-The server queries every address of the DHCP networks (1024 at most), every minute by default. “Monitored addresses”, “Administration” menu, chooses others, or only some of
+The server queries every address of the DHCP networks (1024 at most), every minute by default. “Map addresses”, “Administration” menu, chooses others, or only some of
 them, without touching DHCP: 2048 private addresses at most, which are also those on the map. The interval is changed under the map on the “Network” page, where an arrow runs a
 check at once, and applies to everyone. It first asks over ARP who holds each address, then pings the machines found. A machine that ignores pings is therefore seen all the
-same, except on a network the server is not directly connected to: there, only ping works. A sleeping phone may stay silent.
+same, except on a network the server is not directly connected to: there, only ping works. A sleeping phone may not answer. Machines that have a bell or monitored ports are checked every minute in any case, even with “on
+demand”.
 
 This check also spots:
 

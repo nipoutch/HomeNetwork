@@ -4,6 +4,7 @@ import http.server
 import json
 import os
 import sys
+import socket
 import threading
 import time
 
@@ -430,3 +431,38 @@ def test_a_failed_icon_leaves_no_tile(tmp_path, monkeypatch):
     c.post("/api/dashboard/hide", json={"id": ids[1]}, headers=head)
     again = B.Dashboard(str(tmp_path / "state"))
     assert again.edit("", tile, set()) not in ids                                              # un numéro ne sert qu'une fois
+
+
+def test_a_port_that_does_not_speak_http(board, monkeypatch):
+    """Une tuile peut viser un port qui n'est pas un site (SSH, base de données) : la recherche d'icône s'arrête là, sans recommencer à chaque affichage."""
+    with socket.socket() as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen()
+        calls = []
+
+        def talk():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                calls.append(1)
+                c.sendall(b"SSH-2.0-OpenSSH_9.9\r\n")
+                c.close()
+        threading.Thread(target=talk, daemon=True).start()
+        url = f"http://127.0.0.1:{srv.getsockname()[1]}"
+        assert B.Dashboard.look(url, "wol") == (b"", "")
+        board.edit("", {"title": "wol", "url": url}, set())
+        for full in (False, True):                         # puis avec un disque plein
+            if full:
+                board.found.clear()
+                monkeypatch.setattr(B, "write_private", lambda *a: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+            board.search(board.tiles([])[0])
+            for _ in range(200):
+                if not board.working:
+                    break
+                time.sleep(0.05)
+            assert board.found["perso-1"]["type"] == "" and time.time() - board.found["perso-1"]["tried"] < 30
+            calls.clear()
+            board.search(board.tiles([])[0])
+            assert not board.working and not calls

@@ -17,7 +17,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import otp
 from .conf import ConfError
-from .lang import T
+from .lang import T, log, reason
+from .update import write_private
 
 ROLES = ("admin", "lecture")
 SHORT = 12                     # un administrateur ouvre des terminaux root : même exigence que preparer-ssh.sh
@@ -41,10 +42,7 @@ class Users:
             return {}
 
     def _write(self, users: dict[str, dict]) -> None:
-        tmp = self.path + ".tmp"
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            json.dump(users, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, self.path)
+        write_private(self.path, json.dumps(users, indent=2, ensure_ascii=False))
 
     @staticmethod
     def _name(name: str) -> str:
@@ -90,12 +88,15 @@ class Users:
         return {"name": name, "label": u.get("label", ""), "role": u["role"], "created": u.get("created"), "last": u.get("last"), "previous": u.get("previous"), "otp": u.get("otp", {}).get("since", 0)}
 
     def seen(self, name: str) -> None:
-        """Note une connexion."""
+        """Note une connexion. Sur un disque plein, elle a lieu quand même."""
         with self.lock:
             users = self._read()
             if name in users:
                 users[name].update(previous=users[name].get("last"), last=time.time())
-                self._write(users)
+                try:
+                    self._write(users)
+                except OSError as e:
+                    log("Connexion de {0} non enregistrée : {1}", name, reason(e))
 
     def rename(self, name: str, label) -> None:
         """Nom affiché ; l'identifiant, lui, ne change pas. Vide : l'identifiant est affiché."""
@@ -178,7 +179,7 @@ class Users:
         with self.lock:
             users, name = self._read(), self._name(name)
             if name not in users:
-                raise ConfError(T("Le compte « {0} » n'existe pas. Comptes : {1}.", name, ', '.join(sorted(users)) or 'aucun'))
+                raise ConfError(T("Le compte « {0} » n'existe pas. Comptes : {1}.", name, ', '.join(sorted(users)) or '-'))
             if not users[name].pop("otp", None):
                 return False
             self._write(users)

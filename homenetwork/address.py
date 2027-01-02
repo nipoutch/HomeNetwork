@@ -12,7 +12,7 @@ import re
 import threading
 import time
 
-from .conf import ConfError, split_comment, tokens
+from .conf import IPV4, ConfError, split_comment, tokens
 from .store import Store
 from .system import run
 from .update import read_json, write_private
@@ -72,7 +72,7 @@ def in_ranges(ip: str, texts: list[str]) -> bool:
     """Cette adresse est-elle dans une plage distribuée par le DHCP ?"""
     for row in "\n".join(texts).split("\n"):
         key, _, value = split_comment(row)[0].partition("=")
-        ends = [t for t in tokens(value) if re.fullmatch(r"\d+(\.\d+){3}", t)] if key.strip() == "dhcp-range" else []
+        ends = [t for t in tokens(value) if IPV4.fullmatch(t)] if key.strip() == "dhcp-range" else []
         if len(ends) > 1 and ipaddress.ip_address(ends[0]) <= ipaddress.ip_address(ip) <= ipaddress.ip_address(ends[1]):
             return True
     return False
@@ -97,7 +97,10 @@ class Address:
 
     def _remember(self, own: list[str]) -> None:
         self.known = own
-        write_private(self.path, json.dumps({"known": own}))
+        try:
+            write_private(self.path, json.dumps({"known": own}))
+        except OSError:                            # disque plein : on réessaiera au prochain démarrage, et toutes les pages restent lisibles
+            pass
 
     def _texts(self, live: bool, old: str, new: str) -> dict[str, tuple[str, str]]:
         """Fichiers qui citent encore l'ancienne adresse : contenu actuel, contenu adapté."""

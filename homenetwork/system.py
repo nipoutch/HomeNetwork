@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import subprocess
 
-from .lang import T
+from .lang import T, reason
 
 
 def run(cmd: list[str], timeout: int = 30) -> tuple[int, str]:
@@ -29,6 +29,8 @@ def run(cmd: list[str], timeout: int = 30) -> tuple[int, str]:
         return 126, T("Exécution interdite : {0}", cmd[0])
     except subprocess.TimeoutExpired:
         return 124, T("{0} n'a pas répondu en {1} s", ' '.join(cmd), timeout)
+    except OSError as e:                       # plus de mémoire, programme d'une autre architecture…
+        return 126, f"{cmd[0]} : {reason(e)}"
 
 
 class Service:

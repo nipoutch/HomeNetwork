@@ -43,8 +43,40 @@ def used() -> list[str]:
     return list(found)
 
 
+ACCENT, FRENCH = re.compile("[éèêàùçôîûœ«»]"), re.compile(r"\b(le|la|les|des|du|une|est|pas|sur|dans|pour|avec|jours?|aucun|depuis|vers|ou|et|de)\b", re.I)
+CODE = re.compile(r"\w+( \w+)*|.*[-.#>\[\]=/*()~+{};$<].*")          # noms de classes, sélecteurs, adresses : rien qui s'affiche
+FINE = ("Français", "Português")                                       # le nom d'une langue s'écrit dans cette langue
+SHOWN = re.compile(r'(?:placeholder|title|"aria-label"|alt): "([a-zà-ÿ’ ]{4,}|[^"]*\bexemple\b[^"]*)"')      # un mot seul, là où il s'affiche à coup sûr
+
+
+def forgotten() -> list[str]:
+    """Textes français qui arriveraient tels quels à l'écran : hors de _() dans la page, hors de T() dans un pluriel du serveur."""
+    out = []
+    for name in ("lang", "app", "terminal", "theme"):
+        with open(os.path.join(ROOT, "static", f"{name}.js"), encoding="utf-8") as f:
+            for i, line in enumerate(f, 1):
+                if line.lstrip().startswith(("*", "/*", "//")):
+                    continue
+                out += [f"{name}.js, ligne {i} : « {m[1]} » n'est pas dans _()" for m in SHOWN.finditer(line) if m[1] != "homenetwork"]
+                bare = re.sub(r'(?<![\w$])_\("(?:[^"\\]|\\.)*"', "", re.sub(r"(^|\s)//\s.*$", "", line))
+                for m in re.finditer(r'"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`', bare):
+                    text = re.sub(r"\$\{[^}]*\}", "", m[1] if m[1] is not None else m[2])
+                    if text.strip("\\n# ") not in FINE and (ACCENT.search(text) or FRENCH.search(text) and not CODE.fullmatch(text)):
+                        out.append(f"{name}.js, ligne {i} : « {text} » n'est pas dans _()")
+    for path in sorted(glob.glob(os.path.join(ROOT, "*.py"))):
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "several":
+                out += [f"{os.path.basename(path)}, ligne {n.lineno} : {ast.unparse(a)} n'est pas dans T()" for a in n.args[1:3] if isinstance(a, ast.Constant)]
+    return out
+
+
 def holes(text: str) -> tuple:
-    """Ce qu'une traduction doit garder : {0}, les variables du script SSH, et les espaces du début et de la fin."""
+    """Ce qu'une traduction doit garder : {0}, les variables du script SSH, et les espaces du début et de la fin.
+
+    L'espace avant un deux-points est une règle française : ailleurs, le texte commence par le deux-points."""
+    text = re.sub(r"^\s(?=[:;!?])", "", text)
     shell = re.findall(r"\$\(\w+\)|\$\{.*?\}|\$\w+|\$\*", text)
     return sorted(set(re.findall(r"\{\d+\}", text))), sorted(set(shell)), text[:len(text) - len(text.lstrip())], text[len(text.rstrip()):]
 
@@ -61,7 +93,7 @@ def problems(lang: str, texts: dict, keys: list[str]) -> list[str]:
 
 
 def main() -> int:
-    keys, bad = used(), []
+    keys, bad = used(), forgotten()
     for path in sorted(glob.glob(os.path.join(FOLDER, "*.json"))):
         lang = os.path.basename(path)[:-5]
         with open(path, encoding="utf-8") as f:

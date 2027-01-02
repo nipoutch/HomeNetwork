@@ -5,12 +5,8 @@ directe « nom.ip.domaine ». Côté NPM, un hôte qui envoie ce nom vers une ad
 """
 from __future__ import annotations
 
-import re
-
-from .conf import Config, split_note
+from .conf import IPV4, Config, split_note
 from .lang import T
-
-IPV4 = re.compile(r"\d+(\.\d+){3}")
 
 
 class Names:

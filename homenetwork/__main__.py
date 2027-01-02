@@ -21,7 +21,7 @@ from .system import interface
 from .update import Updater, write_private
 from .users import Users
 from .look import Look
-from .lang import T, log
+from .lang import T, log, reason
 
 
 def load(path: str) -> dict:
@@ -118,14 +118,14 @@ def main() -> None:
         try:
             sys.exit(bring(args.target, settings, args.config, args.garder_adresse, args.oui))
         except (ConfError, OSError) as e:
-            sys.exit(T("Erreur : {0}", e))
+            sys.exit(T("Erreur : {0}", reason(e)))
 
     if args.command == "stable":
         updater = Updater(Store(settings).s)
         try:
             version = updater.back_to_stable()
         except (ConfError, OSError) as e:
-            sys.exit(T("Erreur : {0}", e))
+            sys.exit(T("Erreur : {0}", reason(e)))
         while updater.busy():
             time.sleep(0.3)
         last = updater.status()["last"] or {}
@@ -137,13 +137,15 @@ def main() -> None:
     if args.command == "export":
         phrase = phrase_from(T("Phrase de passe de l'export : "))
         try:
-            name, data, _ = export(Store(settings), phrase, args.config)
+            name, data, made = export(Store(settings), phrase, args.config)
         except ConfError as e:
-            sys.exit(T("Erreur : {0}", e))
+            sys.exit(T("Erreur : {0}", reason(e)))
         path = os.path.join(args.target or ".", name)
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
             f.write(data)
         print(path)
+        if made["left"]:
+            print(T("Trop gros, ces fichiers ne sont pas dans l'export : {0}. Gardez-en une copie à part.", ", ".join(made["left"])), file=sys.stderr)
         return
 
     if args.command == "passwd":

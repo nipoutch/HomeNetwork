@@ -22,9 +22,9 @@ import urllib.parse
 import urllib.request
 
 from . import VERSION
-from .conf import ConfError
+from .conf import ConfError, check_int, fields
 from .update import read_json, write_private
-from .lang import T
+from .lang import T, reason
 
 FRESH = 30                     # secondes avant de relire la liste des hôtes
 DAY = 86400
@@ -166,10 +166,10 @@ class Npm:
         except ValueError:
             raise ConfError(T("{0} ne répond pas comme NPM. Il faut l'adresse de sa page d'administration (port 81).", url)) from None
         except OSError as e:
-            reason = getattr(e, "reason", None) or e
-            if "CERTIFICATE_VERIFY_FAILED" in str(reason):
+            cause = e.reason if isinstance(getattr(e, "reason", None), BaseException) else e
+            if "CERTIFICATE_VERIFY_FAILED" in str(cause):
                 raise ConfError(T("Le certificat de {0} n'est pas reconnu. Utilisez plutôt l'adresse directe, en http sur le port 81.", url)) from None
-            raise ConfError(T("NPM est injoignable sur {0} ({1}).", url, getattr(reason, 'strerror', None) or reason)) from None
+            raise ConfError(T("NPM est injoignable sur {0} ({1}).", url, reason(cause))) from None
 
     @staticmethod
     def _explain(code: int, message: str) -> ConfError:
@@ -307,18 +307,19 @@ class Npm:
         Ce sont les seuls réglages que HomeNetwork modifie sur un hôte existant : la configuration
         avancée et le reste ne sont jamais touchés. La liste d'accès ne change que si elle est donnée.
         """
+        f = fields(f)
         host = str(f.get("host") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9._-]+", host):
             raise ConfError(T("L'adresse vers laquelle NPM doit envoyer n'est pas valide."))
         try:
-            port, cert = int(str(f.get("port") or "").strip()), int(f.get("certificate_id") or 0)
+            port, cert = int(str(f.get("port") or "").strip()), int(str(f.get("certificate_id") or 0))
         except ValueError:
             raise ConfError(T("Indiquez le port du service (par exemple 8080)."))
         if not 1 <= port <= 65535:
             raise ConfError(T("Le port doit être compris entre 1 et 65535."))
         if f.get("scheme") not in ("http", "https"):
             raise ConfError(T("Le protocole doit être http ou https."))
-        access = {} if f.get("access_list_id") is None else {"access_list_id": int(f["access_list_id"])}
+        access = {} if f.get("access_list_id") is None else {"access_list_id": check_int(f["access_list_id"] or 0, 0, 2**31 - 1, T("La liste d'accès"))}
         return {**access, "forward_scheme": f["scheme"], "forward_host": host, "forward_port": port, "certificate_id": cert,
                 "ssl_forced": bool(f.get("ssl_forced")) and cert > 0, "allow_websocket_upgrade": bool(f.get("websocket")),
                 "block_exploits": bool(f.get("block_exploits"))}
@@ -408,8 +409,9 @@ class Npm:
             raise ConfError(T("Donnez un nom à cette liste d'accès."))
         if any(x["name"].lower() == name.lower() and x["id"] != ident for x in self.lists or []):
             raise ConfError(T("Une liste d'accès s'appelle déjà « {0} ».", name))
+        rows = lambda key: [x for x in f[key] if isinstance(x, dict)] if isinstance(f.get(key), list) else []  # noqa: E731
         users, clients = [], []
-        for u in f.get("users") or []:
+        for u in rows("users"):
             who, password = str(u.get("username") or "").strip(), str(u.get("password") or "")
             if not who and not password:
                 continue
@@ -420,7 +422,7 @@ class Npm:
             if not password and who not in (old["users"] if old else []):
                 raise ConfError(T("Indiquez un mot de passe pour « {0} ».", who))
             users.append({"username": who, "password": password})
-        for c in f.get("clients") or []:
+        for c in rows("clients"):
             address = str(c.get("address") or "").strip().lower()
             if not address:
                 continue
